@@ -11,7 +11,7 @@
  * Widgets, Home, Living, a page per person (Rooms), a details page per room, Energy and Cameras. Everything is
  * optional and can be tuned in the strategy config — see README.md.
  */
-const HV_VERSION = '1.0.2';
+const HV_VERSION = '1.0.3';
 // where this file was loaded from (to re-download it after an update)
 const HV_URL = (() => { try { return import.meta.url; } catch (e) { return null; } })();
 
@@ -1098,7 +1098,7 @@ let hvPagesOnScreen = 0;
 
 /**
  * After an update the browser may keep running the old file from its cache (HA serves
- * /hacsfiles/... with a month-long cache and, with YAML resources, the same URL every time).
+ * /local/community/... with a month-long cache, and a YAML resource keeps its URL until you change ?v=).
  * Re-download this file bypassing the cache, then reload the page.
  */
 async function reloadFresh() {

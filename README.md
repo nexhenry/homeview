@@ -209,8 +209,8 @@ turn those requests off. Nothing else leaves your network.
 1. Settings → **Marketplace** → *Browse*, find **HomeView** (type *Dashboard*) and install it. Not listed?
    Add `https://github.com/nexhenry/homeview` as a custom repository (type *Dashboard*) from the
    Marketplace's ⋮ menu, then install it.
-2. Reload the browser. The Marketplace registers the dashboard resource for you
-   (`/hacsfiles/homeview/homeview.js`, JavaScript module); nothing to add by hand.
+2. Reload the browser. The Marketplace adds the dashboard resource for you
+   (`/local/community/homeview/homeview.js?v=…`) and updates it with every update; nothing to add by hand.
 
 ### Older Home Assistant: HACS
 
@@ -219,27 +219,29 @@ turn those requests off. Nothing else leaves your network.
 
 ### `resource_mode: yaml`? Add the resource yourself
 
-If your `configuration.yaml` has `lovelace: resource_mode: yaml`, the Marketplace (and HACS) can't add the
-resource. Add it yourself under `lovelace:`, keeping any resources already listed there:
+If your `configuration.yaml` has `lovelace: resource_mode: yaml`, the Marketplace can't add the resource: after
+installing it shows the line to add. Add it under `lovelace:`, keeping any resources already listed there:
 
 ```yaml
 lovelace:
   resource_mode: yaml
   resources:
-    - url: /hacsfiles/homeview/homeview.js
+    - url: /local/community/homeview/homeview.js?v=v1.0.3   # the version the Marketplace shows
       type: module
 ```
 
-Then **restart** Home Assistant (a reload isn't enough) and hard-reload the browser. Older configurations say
+Then **restart** Home Assistant (a reload isn't enough) and hard-reload the browser. **After each update**,
+change `?v=` to the new version (the Marketplace shows the new line) and restart again, so every screen loads
+the new file. Older configurations say
 `mode: yaml` instead of `resource_mode: yaml` (deprecated, still read by Home Assistant 2026.11): the same
 `resources:` entry goes under it. Do this first: HomeView, and its offer to create the dashboard, run only once
 the browser loads this file.
 
 ### Manual
 
-1. Copy `dist/homeview.js` to `<config>/www/homeview/homeview.js`.
-2. Settings → Dashboards → ⋮ → **Resources** → add `/local/homeview/homeview.js?v=1.0.2` as a
-   *JavaScript module*. (With `resource_mode: yaml`: [in `configuration.yaml`](#resource_mode-yaml-add-the-resource-yourself), with this address.)
+1. Copy `dist/homeview.js` to `<config>/www/community/homeview/homeview.js` (the folder the Marketplace uses).
+2. Settings → Dashboards → ⋮ → **Resources** → add `/local/community/homeview/homeview.js?v=v1.0.3` as a
+   *JavaScript module*; change `?v=` with each update. (With `resource_mode: yaml`: [in `configuration.yaml`](#resource_mode-yaml-add-the-resource-yourself), with this address.)
 
 ### Updates
 
@@ -248,15 +250,14 @@ Assistant's **Settings** (a badge, and the update under *Updates*), in the Marke
 admins, as a small ⬆ icon in front of the Home page's title: tap it for what's new and the **Update**
 button. Don't want it? `update_notice: false`.
 
-**The resource and browsers' caches.** Use `/hacsfiles/homeview/homeview.js` (JavaScript module) — the
-plain address, no version: Home Assistant serves it with revalidation, so after an update every screen gets
-the new file on its next load. Avoid `/local/community/homeview/homeview.js` without a version: `/local/`
-is cached by browsers for a month, so screens would keep the old version after an update. A manual install
-under `/local/` needs the `?v=` and a bump with each update. If a screen still runs the old version, HomeView says so
+**The resource and browsers' caches.** One address everywhere: `/local/community/homeview/homeview.js?v=<version>`
+(JavaScript module). Browsers keep `/local/` files for a month, so the `?v=` is what makes every screen load a
+new version: the Marketplace changes it for you; with `resource_mode: yaml` or a manual install you change it.
+(`/hacsfiles/…` is the path HACS used; Home Assistant still serves it but asks you to move to `/local/community`.) If a screen still runs the old version, HomeView says so
 (*"… is installed, but this screen still runs …"*) behind a ↻ icon: tap it to reload. Otherwise a hard
 reload (Ctrl/Cmd+Shift+R), or in the Companion app Settings → Companion App → Debugging → **Reset frontend
 cache**. **Behind Cloudflare or another caching proxy,** add a rule so it never caches card files (on
-Cloudflare: Caching → Cache Rules → *URI Path starts with* `/hacsfiles/` **or** `/local/` → **Bypass
+Cloudflare: Caching → Cache Rules → *URI Path starts with* `/local/` → **Bypass
 cache**), and purge the file once if the proxy already holds an old one.
 
 ## Create the dashboard
@@ -283,9 +284,9 @@ strategy:
 
 **"Error: Timeout waiting for strategy element ll-strategy-dashboard-homeview"** means the browser never
 loaded `homeview.js`. Check, in order: Settings → Dashboards → ⋮ → **Resources** (turn on *Advanced
-mode* in your profile if the menu is missing) lists `/hacsfiles/homeview/homeview.js` as a *JavaScript
-module* — add it if not (with `resource_mode: yaml`: [in `configuration.yaml`](#resource_mode-yaml-add-the-resource-yourself)); opening that address
-in the browser shows the file (a 404: Marketplace → HomeView → ⋮ → **Redownload**); then a hard reload or,
+mode* in your profile if the menu is missing) lists `/local/community/homeview/homeview.js?v=…` as a
+*JavaScript module* — add it if not (with `resource_mode: yaml`: [in `configuration.yaml`](#resource_mode-yaml-add-the-resource-yourself)); opening
+`/local/community/homeview/homeview.js` in the browser shows the file (a 404: Marketplace → HomeView → ⋮ → **Redownload**); then a hard reload or,
 in the app, **Reset frontend cache**. Still stuck? The browser console's red line about `homeview.js` says
 why — put it in an issue.
 
