@@ -10,6 +10,7 @@
 //     re: are regular expressions; # starts a comment.
 // A match prints as file:line and the rule — never the private word itself (CI logs are public).
 //   node scripts/privacy-check.mjs [--notes notes.md] [files …]      (no files: every tracked text file)
+// A notes file that's missing or unreadable fails the check (exit 2): skipped, it would pass unread.
 import { readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, relative } from 'node:path';
@@ -21,6 +22,11 @@ let files = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--notes') extra.push(args[++i]);
   else files.push(args[i]);
+}
+for (const f of extra) {
+  let ok = false;
+  try { ok = f !== undefined && statSync(f).isFile() && (readFileSync(f), true); } catch (e) { /* missing or unreadable */ }
+  if (!ok) { console.error(f === undefined ? 'privacy-check: --notes needs a file' : `privacy-check: can't read the notes file ${f}`); process.exit(2); }
 }
 const BINARY = /\.(png|jpe?g|gif|webp|ico|gz|zip|woff2?|ttf|otf|pdf)$/i;
 if (!files.length) {
