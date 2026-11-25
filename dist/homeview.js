@@ -1756,7 +1756,8 @@ function getForecast(hass, entity, onUpdate) {
     const days = new Map();
     for (const f of fc) {
       const k = new Date(f.datetime).toDateString();
-      const d = days.get(k) || { datetime: f.datetime, temperature: -Infinity, templow: Infinity, precipitation_probability: 0, condition: null };
+      // day: the local day it's folded into (its first hour can be 00:00 UTC, which fcDay alone would read as the next day)
+      const d = days.get(k) || { datetime: f.datetime, day: k, temperature: -Infinity, templow: Infinity, precipitation_probability: 0, condition: null };
       d.temperature = Math.max(d.temperature, f.temperature ?? -Infinity);
       d.templow = Math.min(d.templow, f.templow ?? f.temperature ?? Infinity);
       d.precipitation_probability = Math.max(d.precipitation_probability, f.precipitation_probability ?? 0);
@@ -2219,6 +2220,12 @@ const TILE_CSS = `
 .t.fader.muted .fd-ic, .t.fader.muted .fd-fill { filter:grayscale(1); }
 .fc-hl { display:none; font-weight:600; font-size:clamp(12px, 9cqh, 18px); }
 @container (max-height: 300px) { .fc-rows { display:none; } .fc-hl { display:block; } }
+/* the weather's numbers (weatherFoot): each part kept whole; .wxf centred on one line (a second only when
+   they can't fit), .wxs inline in a one-line text */
+.wxf { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; column-gap:.85em; row-gap:.1em; }
+.wxp { display:inline-flex; align-items:center; gap:.12em; white-space:nowrap; vertical-align:top; }
+.wxs > .wxp + .wxp { margin-left:.85em; }
+.wxp .ic { display:inline-flex; --mdc-icon-size:1.1em; color:inherit; }
 .ag-list { overflow:hidden; flex:1; min-height:0; -webkit-mask-image:linear-gradient(#000 78%, transparent); mask-image:linear-gradient(#000 78%, transparent); }
 .t.slide { padding:0; background:#5E6E72; overflow:hidden; border-radius:var(--hv-radius, 28px); box-shadow:var(--g-photo-lift, 0 8px 22px rgba(0,0,0,.18)); }
 /* glass: a photo or camera still floats: an inner rim over the picture (none in classic) */
@@ -2806,6 +2813,73 @@ R.room = {
   },
 };
 
+// ---- the weather's numbers (every weather tile) ------------------------------------------------------
+// One source for Home's weather tile, the phone's one-line one, the small tiles and the Widgets weather,
+// so they never disagree: today's high and low, how it feels, the humidity and the chance of rain.
+const WX_RAIN_MIN = 20;   // %: a smaller chance isn't mentioned (NWS forecasts leave it out too)
+
+/**
+ * The day a forecast entry is for, as toDateString(). A folded day (getForecast) knows its own; a date
+ * alone, or a day at 00:00 UTC (Open-Meteo's daily entries), is that calendar day: read as an instant
+ * it would be the evening before anywhere west of Greenwich. Any other time is the browser's local day.
+ */
+function fcDay(f) {
+  if (f?.day) return f.day;
+  const s = String(f?.datetime ?? '');
+  const m = s.match(/^(\d{4})-(\d\d)-(\d\d)(?:T00:00(?::00(?:\.0+)?)?(?:Z|[+-]00(?::?00)?))?$/);
+  return (m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(s)).toDateString();
+}
+
+/**
+ * What a weather tile shows under the condition: numbers, or null when unknown or not worth showing.
+ *   hi, lo  today's forecast high and low (the first entry); when that entry is today's, the current
+ *           temperature counts too (late in the day only tonight is left in the forecast)
+ *   feels   apparent_temperature, only when it's 2 °F (1 °C) or more off the temperature and shows as
+ *           another number: Apple Weather always has it, but "Feels 63°" under 63° only takes room
+ *   hum     the (outdoor) humidity
+ *   rain    today's chance of rain, from WX_RAIN_MIN %
+ */
+function weatherGlance(h, st, fc, now = new Date()) {
+  const a = st?.attributes || {}, today = fc?.[0] || null;
+  const cur = num(a.temperature);
+  let hi = num(today?.temperature), lo = num(today?.templow);
+  if (today && cur !== null && fcDay(today) === now.toDateString()) {
+    if (hi !== null) hi = Math.max(hi, cur);
+    if (lo !== null) lo = Math.min(lo, cur);
+  }
+  const step = /C/i.test(String(a.temperature_unit || h?.config?.unit_system?.temperature || '')) ? 1 : 2;
+  const ap = num(a.apparent_temperature);
+  const feels = ap !== null && cur !== null && Math.abs(ap - cur) >= step && fmt(ap, 0) !== fmt(cur, 0) ? ap : null;
+  const hu = num(a.humidity), p = num(today?.precipitation_probability);
+  return { hi, lo, feels, hum: hu !== null && hu >= 0 && hu <= 100 ? hu : null, rain: p !== null && p >= WX_RAIN_MIN ? Math.min(p, 100) : null };
+}
+
+// ≈ a text's width in ems (a little wide on purpose: letters and digits 0.6, a space 0.28, ° : . , 0.36, % 0.85)
+const wxEm = (t) => [...t].reduce((n, c) => n + (c === ' ' ? 0.28 : '°:.,'.includes(c) ? 0.36 : c === '%' ? 0.85 : 0.6), 0);
+/**
+ * The weather's numbers as parts of one line: H:64° L:53° · Feels 61° · (humidity) 68% · (rain) 30%.
+ * full: every part (Home's big tile, Widgets); else the short line of a one-line or small tile: high /
+ * low and rain (the humidity only when there's no forecast). Returns { html, em }: em ≈ the line's width
+ * in ems, so a tile can size its text to keep it on one line.
+ */
+function weatherFoot(g, full = true) {
+  const parts = [];
+  const add = (html, txt, icon) => parts.push({ html, em: wxEm(txt) + (icon ? 1.25 : 0) });
+  const deg = (v) => `${fmt(v, 0)}°`;
+  const hl = [g.hi !== null ? `H:${deg(g.hi)}` : '', g.lo !== null ? `L:${deg(g.lo)}` : ''].filter(Boolean);
+  if (hl.length) add(hl.join('&nbsp;'), hl.join(' '));
+  if (full && g.feels !== null) add(`Feels ${deg(g.feels)}`, `Feels ${deg(g.feels)}`);
+  const ic = (i) => `<span class="ic"><i data-i="${i}"></i></span>`;
+  const pct = (v) => `${fmt(v, 0)}%`;
+  if (g.hum !== null && (full || !hl.length)) add(`${ic('mdi:water-percent')}${pct(g.hum)}`, pct(g.hum), true);
+  if (g.rain !== null) add(`${ic('mdi:weather-rainy')}${pct(g.rain)}`, pct(g.rain), true);
+  const title = (p) => (p.html.includes('water-percent') ? ' title="Humidity"' : p.html.includes('weather-rainy') ? ' title="Chance of rain"' : '');
+  return { html: parts.map((p) => `<span class="wxp"${title(p)}>${p.html}</span>`).join(''),
+    em: parts.reduce((s, p) => s + p.em, 0) + Math.max(0, parts.length - 1) * 0.85 };
+}
+/** cqi for a centred footer: as before (cap) while the line fits, smaller when it has more to say */
+const wxFit = (em, room, cap) => Math.floor(Math.min(cap, room / Math.max(em, 1)) * 100) / 100;
+
 // ---- weather (big) -----------------------------------------------------------------------
 R.weather = {
   tick: 30e3,
@@ -2814,32 +2888,28 @@ R.weather = {
     const st = h.states[s.entity];
     if (!st) return `<div class="t na"><div class="sb">No weather entity</div></div>`;
     const fc = getForecast(h, s.entity, tile.refresher) || [];
-    const today = fc[0] || {};
     const [cond, icon] = WEATHER[st.state] || [st.state, 'mdi:weather-partly-cloudy'];
     const now = new Date();
-    let hi = today.temperature, lo = today.templow ?? null;
-    const rain = today.precipitation_probability;
-    // late in the day only tonight is left in the forecast: the current temperature counts too
-    const curT = st.attributes.temperature;
-    if (today.datetime && new Date(today.datetime).toDateString() === now.toDateString() && curT != null) {
-      if (hi != null) hi = Math.max(hi, curT);
-      if (lo != null) lo = Math.min(lo, curT);
-    }
-    if (s.compact) {   // a phone's Home: one line — the temperature, the condition and H / L
+    const g = weatherGlance(h, st, fc, now);
+    if (s.compact) {   // a phone's Home: one line — the temperature, the condition, H / L and rain
+      // the line's room (cqi): the tile less its padding (2 × 7), the icon (12), the gaps (2 × 5) and the temperature (16 cqi text)
+      const short = weatherFoot(g, false), room = 64 - 16 * wxEm(`${fmt(st.attributes.temperature, 0)}°`);
       return `<div class="t" style="flex-direction:row;justify-content:flex-start;gap:5%;padding:0 7%;text-align:left">
         <span class="ic" style="--mdc-icon-size:min(28cqh, 12cqi)"><i data-i="${icon}"></i></span>
         <span style="font-weight:700;font-size:min(36cqh, 16cqi);letter-spacing:-.04em;line-height:1">${fmt(st.attributes.temperature, 0)}°</span>
         <span style="display:flex;flex-direction:column;min-width:0;gap:2px"><span style="font-weight:650;font-size:clamp(15px,6cqi,20px)">${esc(cond)}</span>
-          <span class="sb" style="margin:0">${hi != null ? `H ${fmt(hi, 0)}° · L ${fmt(lo, 0)}°` : st.attributes.humidity != null ? `${fmt(st.attributes.humidity, 0)}% RH` : ''}${rain != null && rain >= 10 ? ` · ${fmt(rain, 0)}% rain` : ''}</span></span></div>`;
+          <span class="sb wxs" style="margin:0;font-size:clamp(10.5px,${wxFit(short.em, room, 7)}cqi,15px)">${short.html}</span></span></div>`;
     }
     const big = s.size?.[1] >= 2;
     if (!big) {
+      const short = weatherFoot(g, false).html;
       return `<div class="t flex"><div class="ic"><i data-i="${icon}"></i></div><div class="tx">
         <div class="nm">${fmt(st.attributes.temperature, 0)}° ${esc(cond)}</div>
-        <div class="sb">${hi != null ? `H ${fmt(hi, 0)}° · L ${fmt(lo, 0)}°` : esc(h.states[s.entity].attributes.friendly_name)}</div></div></div>`;
+        <div class="sb wxs">${short || esc(st.attributes.friendly_name)}</div></div></div>`;
     }
     // place: true (Home, whose header has the date and whose clock has the time): the place instead
     // of the time and date
+    const foot = weatherFoot(g);
     const top = s.place ? `<span style="font-weight:650;font-size:clamp(13px,6cqi,22px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.config.location_name || st.attributes.friendly_name || '')}</span>`
       : `<span style="font-weight:650;font-size:clamp(13px,6cqi,22px)">${esc(timeFmt(now, h))}</span>
         <span class="sb" style="margin:0">${esc(now.toLocaleDateString(h.locale?.language, { weekday: 'long', month: 'short', day: 'numeric' }))}</span>`;
@@ -2847,9 +2917,7 @@ R.weather = {
       <div style="display:flex;justify-content:space-between;width:100%;align-items:baseline">${top}</div>
       <div style="font-weight:700;font-size:min(42cqh, 30cqi);line-height:1;letter-spacing:-.04em">${fmt(st.attributes.temperature, 0)}°</div>
       <div style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:clamp(13px,6cqi,22px)"><span class="ic" style="--mdc-icon-size:1.4em;color:inherit"><i data-i="${icon}"></i></span>${esc(cond)}</div>
-      <div style="display:flex;gap:6%;justify-content:center;width:100%;border-top:1px solid var(--hv-line);padding-top:4%;font-weight:600;font-size:clamp(12px,5cqi,19px)">
-        ${hi != null ? `<span>H: ${fmt(hi, 0)}°</span><span>L: ${fmt(lo, 0)}°</span>` : ''}
-        ${rain != null ? `<span style="display:inline-flex;align-items:center;gap:.2em"><ha-icon icon="mdi:water-outline" style="--mdc-icon-size:1.1em"></ha-icon>${fmt(rain, 0)}%</span>` : `<span>${fmt(st.attributes.humidity, 0)}% RH</span>`}</div></div>`;
+      ${foot.html ? `<div class="wxf" style="width:100%;border-top:1px solid var(--hv-line);padding-top:4%;font-weight:600;font-size:clamp(12px,${wxFit(foot.em, 86, 5)}cqi,19px)">${foot.html}</div>` : ''}</div>`;
   },
   action: (h, s, tile) => moreInfo(tile, s.entity),
 };
@@ -2863,6 +2931,7 @@ R.forecast = {
     const fc = (getForecast(h, s.entity, tile.refresher) || []).slice(0, s.days || 5);
     const [cond, icon] = WEATHER[st?.state] || ['', 'mdi:weather-partly-cloudy'];
     const loc = h.config.location_name || '';
+    const g = weatherGlance(h, st, fc);
     const rows = fc.map((f) => {
       const d = new Date(f.datetime);
       return `<div style="display:flex;align-items:center;gap:10px;padding:4px 0">
@@ -2872,19 +2941,21 @@ R.forecast = {
     }).join('');
     if (s.bare) {   // the Widgets board: a hand-made HomeView's proportions
       // centred in its area, like the date beside it; the ° hangs outside the centring so the
-      // digits sit in the middle
+      // digits sit in the middle. Under it the same numbers as Home's weather tile
+      const foot = weatherFoot(g);
       return `<div class="t" style="align-items:center;justify-content:center;text-align:center;padding:0 5.7cqi;gap:1.8cqh;cursor:default">
         <div style="font-weight:600;font-size:min(8.9cqh,5.2cqi)">${esc(loc)}</div>
         <div style="font-size:min(46cqh,27cqi);font-weight:500;letter-spacing:-.04em;line-height:.95">${fmt(st?.attributes?.temperature, 0)}<span style="margin-right:-.32em">°</span></div>
         <div style="display:flex;align-items:center;gap:.4em;font-weight:600;font-size:min(8.9cqh,5.2cqi)"><span class="ic" style="display:inline-flex;--mdc-icon-size:1.3em"><i data-i="${icon}"></i></span>${esc(cond)}</div>
-        ${fc[0] ? `<div style="font-weight:500;font-size:min(8cqh,4.7cqi)">H:${fmt(Math.max(fc[0].temperature ?? -99, st?.attributes?.temperature ?? -99), 0)}°&nbsp;&nbsp;L:${fmt(Math.min(fc[0].templow ?? 99, st?.attributes?.temperature ?? 99), 0)}°</div>` : ''}</div>`;
+        ${foot.html ? `<div class="wxf" style="font-weight:500;font-size:min(8cqh,${wxFit(foot.em, 86, 4.7)}cqi)">${foot.html}</div>` : ''}</div>`;
     }
+    const short = weatherFoot(g, false).html;   // only while the tile is too short for the days (.fc-hl)
     return `<div class="t" style="align-items:stretch;justify-content:flex-start;text-align:left;padding:7%;cursor:default">
       <div class="up">${esc(loc)}</div>
       <div style="display:flex;align-items:center;gap:10px"><span style="font-size:min(24cqh,72px);font-weight:300;letter-spacing:-.04em">${fmt(st?.attributes?.temperature, 0)}°</span>
       <span class="ic" style="--mdc-icon-size:min(14cqh,44px)"><i data-i="${icon}"></i></span></div>
       <div style="font-weight:600;margin-bottom:4%">${esc(cond)}</div>
-      ${fc[0] ? `<div class="fc-hl">H:${fmt(Math.max(fc[0].temperature ?? -99, st?.attributes?.temperature ?? -99), 0)}°&nbsp;&nbsp;L:${fmt(Math.min(fc[0].templow ?? 99, st?.attributes?.temperature ?? 99), 0)}°</div>` : ''}
+      ${short ? `<div class="fc-hl wxs">${short}</div>` : ''}
       <div class="fc-rows" style="font-size:clamp(12px,4.5cqi,17px);border-top:1px solid var(--hv-line);padding-top:3%">${rows}</div></div>`;
   },
   action: (h, s, tile) => moreInfo(tile, s.entity),

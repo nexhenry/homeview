@@ -1,0 +1,149 @@
+// The weather's numbers: one helper (weatherGlance + weatherFoot) for Home's weather tile, the phone's
+// one-line one, the small tiles and the Widgets weather — high / low, feels-like, humidity, rain chance.
+// Made-up home only.
+process.env.TZ = 'America/Los_Angeles';   // west of Greenwich: a day at 00:00 UTC is the evening before here
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { loadHomeView, makeHass, El } from './harness.mjs';
+
+await loadHomeView();   // the browser stubs
+const NAMES = ['R', 'PAGES', 'buildModel', 'cache', 'getForecast', 'weatherGlance', 'weatherFoot', 'wxFit', 'fcDay', 'WX_RAIN_MIN'];
+const here = dirname(fileURLToPath(import.meta.url));
+const dir = mkdtempSync(join(tmpdir(), 'homeview-weather-'));
+writeFileSync(join(dir, 'hv.mjs'), `${readFileSync(join(here, '..', 'dist', 'homeview.js'), 'utf8')}\nexport { ${NAMES.join(', ')} };\n`);
+const info = console.info; console.info = () => {};
+const hv = await import(pathToFileURL(join(dir, 'hv.mjs')).href);
+console.info = info;
+
+const NOW = new Date(2026, 10, 25, 20, 30);   // 8:30 pm local: only tonight is left in a forecast
+const TODAY = '2026-11-25T12:00:00-08:00', TOMORROW = '2026-11-26T12:00:00-08:00';
+const wx = (attrs = {}) => ({ entity_id: 'weather.home', state: 'partlycloudy', attributes: { temperature: 63, temperature_unit: '°F', humidity: 68, ...attrs } });
+const day = (o = {}) => ({ datetime: TODAY, temperature: 64, templow: 53, precipitation_probability: 0, condition: 'sunny', ...o });
+const glance = (attrs, fc = [day()], h = makeHass(), now = NOW) => hv.weatherGlance(h, wx(attrs), fc, now);
+const draw = (h, spec) => { const r = hv.R[spec.kind]; r.key(h, spec); return r.html(h, spec, { refresher() {}, shadowRoot: new El(), visible: true }); };
+const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+const seed = (entity, fc) => hv.cache.set(`fc:${entity}`, { value: fc, ts: Date.now(), pending: null, listeners: new Set(), used: Date.now() });
+
+test('high / low: today\'s forecast, widened by the current temperature only when the first entry is today\'s', () => {
+  assert.deepEqual([glance({}).hi, glance({}).lo], [64, 53]);
+  assert.deepEqual([glance({ temperature: 66 }).hi, glance({ temperature: 50 }).lo], [66, 50]);   // late in the day
+  const t = glance({ temperature: 66 }, [day({ datetime: TOMORROW })]);
+  assert.deepEqual([t.hi, t.lo], [64, 53]);   // tomorrow's entry: the current temperature isn't tomorrow's
+  assert.deepEqual([glance({}, []).hi, glance({}, []).lo], [null, null]);   // no forecast
+  const noLow = glance({}, [day({ templow: undefined })]);
+  assert.deepEqual([noLow.hi, noLow.lo], [64, null]);
+  assert.equal(hv.weatherFoot(noLow).html.includes('L:'), false);   // no "L: —"
+});
+
+test('a forecast day\'s date: a date alone or 00:00 UTC (Open-Meteo) is that day, also west of Greenwich', () => {
+  assert.equal(new Date('2026-11-25T00:00:00+00:00').toDateString(), 'Tue Nov 24 2026');   // why: read as an instant
+  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00+00:00' }), 'Wed Nov 25 2026');
+  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00Z' }), 'Wed Nov 25 2026');
+  assert.equal(hv.fcDay({ datetime: '2026-11-25' }), 'Wed Nov 25 2026');
+  assert.equal(hv.fcDay({ datetime: '2026-11-25T06:00:00+00:00' }), 'Tue Nov 24 2026');   // a real time: 10 pm local
+  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00-08:00' }), 'Wed Nov 25 2026');
+  assert.equal(hv.fcDay({ datetime: '2026-11-26T00:00:00+00:00', day: 'Wed Nov 25 2026' }), 'Wed Nov 25 2026');   // a folded day knows its own
+  assert.equal(hv.fcDay({}), 'Invalid Date');
+  // Open-Meteo's today: the current temperature counts (it didn't, read as yesterday evening)
+  assert.equal(glance({ temperature: 66 }, [day({ datetime: '2026-11-25T00:00:00+00:00' })]).hi, 66);
+});
+
+test('folded forecasts (twice-daily / hourly) carry their local day', async () => {
+  const h = makeHass({ extra: { 'weather.nws': { state: 'sunny', attributes: { temperature: 60, supported_features: 4 } } },
+    ws: (m) => (m.type === 'call_service' ? { response: { 'weather.nws': { forecast: [
+      { datetime: '2026-11-25T18:00:00-08:00', temperature: 55, is_daytime: false, condition: 'cloudy', precipitation_probability: 30 },
+      { datetime: '2026-11-26T06:00:00-08:00', temperature: 62, is_daytime: true, condition: 'sunny', precipitation_probability: 10 },
+      { datetime: '2026-11-26T18:00:00-08:00', temperature: 48, is_daytime: false, condition: 'clear-night' }] } } } : null) });
+  let done; const updated = new Promise((r) => { done = r; });
+  hv.getForecast(h, 'weather.nws', () => done());
+  await updated;
+  const fc = hv.getForecast(h, 'weather.nws');
+  assert.deepEqual(fc.map((d) => d.day), ['Wed Nov 25 2026', 'Thu Nov 26 2026']);
+  assert.deepEqual([fc[1].temperature, fc[1].templow, fc[0].precipitation_probability], [62, 48, 30]);
+});
+
+test('feels-like: only when it\'s 2 °F (1 °C) or more off and shows as another number; missing = left out', () => {
+  assert.equal(glance({ apparent_temperature: 64 }).feels, null);   // 1 °F off: nothing to say
+  assert.equal(glance({ apparent_temperature: 61 }).feels, 61);
+  assert.equal(glance({ apparent_temperature: 66.2 }).feels, 66.2);
+  assert.equal(glance({}).feels, null);   // the entity has none (most providers)
+  assert.equal(glance({ apparent_temperature: 'unknown' }).feels, null);
+  assert.equal(glance({ temperature: undefined, apparent_temperature: 61 }).feels, null);
+  // °C: a degree is nearly 2 °F
+  assert.equal(glance({ temperature: 17, temperature_unit: '°C', apparent_temperature: 16 }).feels, 16);
+  assert.equal(glance({ temperature: 17, temperature_unit: '°C', apparent_temperature: 16.4 }).feels, null);   // 0.6 °C
+  assert.equal(glance({ temperature: 2.4, temperature_unit: '°C', apparent_temperature: 1.6 }).feels, null);
+  // no temperature_unit on the entity: the home's unit system
+  const metric = makeHass(); metric.config.unit_system = { temperature: '°C' };
+  assert.equal(glance({ temperature: 17, temperature_unit: undefined, apparent_temperature: 16 }, [day()], metric).feels, 16);
+  assert.equal(glance({ temperature: 17, temperature_unit: undefined, apparent_temperature: 16 }).feels, null);   // °F home: 1° isn't enough
+  const foot = hv.weatherFoot(glance({ apparent_temperature: 59.6 })).html;
+  assert.match(text(foot), /Feels 60°/);
+});
+
+test('humidity: the entity\'s own, with the humidity icon; nonsense left out', () => {
+  assert.equal(glance({}).hum, 68);
+  assert.equal(glance({ humidity: undefined }).hum, null);
+  assert.equal(glance({ humidity: 'unavailable' }).hum, null);
+  assert.equal(glance({ humidity: 140 }).hum, null);
+  const foot = hv.weatherFoot(glance({})).html;
+  assert.match(foot, /title="Humidity"><span class="ic"><i data-i="mdi:water-percent"><\/i><\/span>68%/);
+  assert.doesNotMatch(foot, /water-outline|% RH/);
+});
+
+test(`rain: today's chance from ${20} %, with a rain icon (never the humidity's)`, () => {
+  assert.equal(hv.WX_RAIN_MIN, 20);
+  for (const [p, want] of [[0, null], [10, null], [19, null], [20, 20], [93, 93], [120, 100], [null, null], ['abc', null]]) {
+    assert.equal(glance({}, [day({ precipitation_probability: p })]).rain, want, `chance ${p}`);
+  }
+  const foot = hv.weatherFoot(glance({}, [day({ precipitation_probability: 30 })])).html;
+  assert.match(foot, /title="Chance of rain"><span class="ic"><i data-i="mdi:weather-rainy"><\/i><\/span>30%/);
+  assert.doesNotMatch(foot, /umbrella|water-outline|weather-pouring/);
+});
+
+test('the footer: H / L, feels, humidity, rain in that order; the short line H / L and rain (humidity without a forecast)', () => {
+  const g = glance({ apparent_temperature: 59 }, [day({ precipitation_probability: 40 })]);
+  const full = hv.weatherFoot(g);
+  assert.equal(text(full.html), 'H:64° L:53° Feels 59° 68% 40%');
+  assert.deepEqual([...full.html.matchAll(/data-i="([^"]+)"/g)].map((x) => x[1]), ['mdi:water-percent', 'mdi:weather-rainy']);
+  const short = hv.weatherFoot(g, false);
+  assert.equal(text(short.html), 'H:64° L:53° 40%');
+  assert.equal(text(hv.weatherFoot(glance({}, []), false).html), '68%');   // no forecast: the humidity
+  assert.equal(hv.weatherFoot(glance({ humidity: undefined }, [])).html, '');   // nothing at all: no footer
+  // more to say = a wider line: the tile sizes it down to stay on one line, never above its old size
+  const few = hv.weatherFoot(glance({}));
+  assert.ok(full.em > few.em && few.em > 0);
+  assert.equal(hv.wxFit(few.em, 88, 5), 5);
+  assert.ok(hv.wxFit(full.em, 88, 5) < 5 && hv.wxFit(full.em, 88, 5) * full.em <= 88.01);
+});
+
+test('Home\'s weather tile, the phone\'s line, a small tile and the Widgets weather say the same', () => {
+  const h = makeHass({ extra: { 'weather.home': { state: 'partlycloudy', attributes: { temperature: 63, temperature_unit: '°F', humidity: 68, apparent_temperature: 59 } } } });
+  seed('weather.home', [day({ datetime: new Date().toISOString(), precipitation_probability: 30 }), day({ datetime: TOMORROW })]);
+  const m = hv.buildModel(h, {});
+  const home = hv.PAGES.home(h, m, {}).sections[0].tiles.find((t) => t.kind === 'weather');
+  const widgets = hv.PAGES.widgets(h, m, {}, {}, { rebuilder() {} }).board.find((t) => t.kind === 'forecast');
+  const foot = (html) => text(html.match(/<div class="wxf"[^>]*>([\s\S]*?)<\/div>/)[1]);
+  const big = draw(h, home), board = draw(h, widgets);
+  assert.equal(foot(big), 'H:64° L:53° Feels 59° 68% 30%');
+  assert.equal(foot(board), foot(big));
+  assert.doesNotMatch(big + board, /water-outline|% RH|H: \d/);
+  const compact = draw(h, { ...home, compact: true });
+  assert.match(text(compact), /Partly cloudy H:64° L:53° 30%$/);
+  assert.doesNotMatch(compact, /water-percent|Feels/);   // the one line stays short
+  const small = draw(h, { kind: 'weather', entity: 'weather.home', size: [2, 1] });
+  assert.match(text(small), /H:64° L:53° 30%$/);
+  const tall = draw(h, { kind: 'forecast', entity: 'weather.home' });
+  assert.match(tall, /class="fc-hl wxs">.*H:64°.*30%/);
+});
+
+test('°C homes: the same parts in their own numbers', () => {
+  const h = makeHass({ extra: { 'weather.home': { state: 'rainy', attributes: { temperature: 7.4, temperature_unit: '°C', humidity: 91, apparent_temperature: 4.2 } } } });
+  seed('weather.home', [day({ datetime: new Date().toISOString(), temperature: 9, templow: 3.6, precipitation_probability: 80 })]);
+  const html = draw(h, { kind: 'weather', entity: 'weather.home', size: [2, 2], place: true });
+  assert.equal(text(html.match(/<div class="wxf"[^>]*>([\s\S]*?)<\/div>/)[1]), 'H:9° L:4° Feels 4° 91% 80%');
+});

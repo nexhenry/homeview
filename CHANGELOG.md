@@ -7,6 +7,14 @@
   add (the README now says the same, and to change `?v=` after an update), and a manual install uses the same
   folder and address. This corrects 1.0.1's advice to use `/hacsfiles/…`: that's the path HACS used, and Home
   Assistant 2026.11 asks you to move YAML resources off it. No change in how HomeView works.
+- **Weather: the same numbers on Home and on Widgets.** Under the condition both now show today's high and
+  low (`H:64° L:53°`), how it feels when that's 2 °F (1 °C) or more off the temperature (`Feels 59°`, from the
+  weather entity's `apparent_temperature`), the humidity, and the chance of rain from 20 % with a rain icon.
+  Before, Home's tile showed the chance of rain — even 0 % — with a water drop that read as humidity, and the
+  Widgets weather had no humidity at all. What your weather provider doesn't give is left out, and the line
+  gets a little smaller rather than wrap. A phone's one-line weather and the small weather tiles show the high,
+  low and chance of rain (now from 20 %, was 10 %). A daily forecast dated midnight UTC (Open-Meteo) now counts
+  as today west of Greenwich too, so its high and low include the current temperature, as other providers' do.
 
 ## 1.0.2 — 2026-11-24
 

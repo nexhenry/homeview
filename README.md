@@ -107,7 +107,9 @@ small location pin (not just a missing ring). A person's page says where they ar
 phone can sit on an old fix for hours, and "Home" alone wouldn't show it. Person tiles elsewhere
 show it only then. Room summaries show the temperature once, big, and below it how the room
 feels and its humidity. Home's weather tile names your home instead of repeating the time and date
-(the header has the date, the clock the time). The next event reads "Up next · <calendar>"; tap it
+(the header has the date, the clock the time); under the condition it and the Widgets weather show the
+same line: today's high and low, how it feels (when that's 2 °F or 1 °C off), the humidity and the
+chance of rain (from 20 %). The next event reads "Up next · <calendar>"; tap it
 (or the Widgets page's Up next) for the next 30 days of events, by day, and hold it for Home
 Assistant's calendar dialog (`calendar_days`).
 
