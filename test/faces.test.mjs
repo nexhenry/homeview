@@ -164,7 +164,7 @@ test('start: phones open on Home, tablets on the first page; a link to another p
   assert.deepEqual(history.pushed, []);
 });
 
-test('phone Home: favourites and Lights first, then scenes two to a row, then weather (compact), camera, next event', () => {
+test('phone Home: favourites and Lights first, then scenes two to a row, then the weather with the next days, camera, next event', () => {
   const h = makeHass({ extra: { 'scene.bedtime': { state: 'unknown' } } });
   const p = new hv.HomeViewPage();
   p.setConfig({ page: 'home', path: 'home', order: ['home', 'living'], options: {} });
@@ -174,9 +174,9 @@ test('phone Home: favourites and Lights first, then scenes two to a row, then we
     const kinds = p._page.sections.map((s) => s.tiles.map((t) => t.kind));
     assert.ok(kinds[0].every((k) => ['entity', 'room_lights', 'add'].includes(k)), JSON.stringify(kinds));
     assert.ok(p._page.sections[1].scenes && !p._page.sections[1].layout);
-    assert.deepEqual(kinds[2], ['weather', 'camera', 'next_event']);
+    assert.deepEqual(kinds[2], ['forecast', 'camera', 'next_event']);
     const w = p._page.sections[2].tiles[0];
-    assert.deepEqual([w.compact, w.phoneSpan], [true, [2, 3]]);
+    assert.deepEqual([w.days, w.phoneSpan], [5, [2, 'auto']]);   // as tall as its days need
     assert.match(draw(h, w), /64°/);
     // pills on one row, problems first: the open door before the lights
     const head = p._head.innerHTML;

@@ -763,7 +763,7 @@ function photoAura(tile, img) {
 function isNight(hass, cfg) {
   const n = cfg?.night;
   if (!n) return false;
-  const d = new Date(), now = d.getHours() * 60 + d.getMinutes();
+  const zp = zParts(new Date(), hass), now = zp.H * 60 + zp.M;   // HA's zone
   if (n === 'auto') return hass?.states?.['sun.sun']?.state === 'below_horizon' && (now >= 21 * 60 || now < 12 * 60);
   if (typeof n === 'string') return ['on', 'true'].includes(String(hass?.states?.[n]?.state).toLowerCase());
   if (isObj(n)) {
@@ -981,8 +981,8 @@ const hvScreensaver = (() => {
   const now = () => Date.now();
   const wake = () => { last = now(); };
   const clockSvg = () => {
-    const d = new Date();
-    const sec = d.getHours() % 12 * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000;
+    const d = new Date(), zp = zParts(d, hvHass);   // HA's zone
+    const sec = zp.H % 12 * 3600 + zp.M * 60 + zp.S + d.getMilliseconds() / 1000;
     // fills the screen either way up: landscape grows the drawing wider, portrait taller (the
     // clock itself stays 100 × 100 in the middle — nothing is cropped off the sides)
     const ar = (window.innerWidth || 1180) / (window.innerHeight || 820);
@@ -996,13 +996,13 @@ const hvScreensaver = (() => {
     const spin = (period) => (still ? `transform-origin:${cx}px ${cy}px;transform:rotate(${((sec % period) / period * 360).toFixed(2)}deg)`
       : `transform-origin:${cx}px ${cy}px;animation:hvss ${period}s linear infinite;animation-delay:-${(sec % period).toFixed(2)}s`);
     const hand = (len, w, period) => `<g style="${spin(period)}"><line x1="${cx}" y1="${cy}" x2="${cx}" y2="${cy - 6}" stroke="${handC}" stroke-width="1.3" stroke-linecap="round"/><line x1="${cx}" y1="${cy - 6}" x2="${cx}" y2="${cy - len}" stroke="${handC}" stroke-width="${w}" stroke-linecap="round"/></g>`;
-    const wd = d.toLocaleDateString(hvHass?.locale?.language, { weekday: 'short' }).toUpperCase();
+    const wd = zDate(d, hvHass, { weekday: 'short' }).toUpperCase();
     const dx = Math.min(36, 30 + (W - 100) * 0.15);
     return `<svg viewBox="0 0 ${W.toFixed(2)} ${H.toFixed(2)}" preserveAspectRatio="xMidYMid slice" style="width:100%;height:100%;display:block;font-family:${FONT}">
       <style>@keyframes hvss{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}</style>
       <rect x="0" y="0" width="${W}" height="${H}" fill="${bg}"/>
       ${num('12', cx, cy - 25)}${num('9', cx - dx, cy + 1)}${num('3', cx + dx, cy + 1)}${num('6', cx + 2, cy + 27)}
-      <text x="5" y="${(H - 6).toFixed(2)}" fill="${night ? '#3E3934' : '#0B0B0C'}" font-size="4.6" font-weight="700" letter-spacing="0.2">${esc(wd)} ${d.getDate()}</text>
+      <text x="5" y="${(H - 6).toFixed(2)}" fill="${night ? '#3E3934' : '#0B0B0C'}" font-size="4.6" font-weight="700" letter-spacing="0.2">${esc(wd)} ${zp.d}</text>
       <g style="filter:drop-shadow(0 0.4px 0.8px rgba(0,0,0,0.35))">${hand(25, 3.2, 43200)}${hand(39, 3.2, 3600)}</g>
       ${night || still ? '' : `<g style="${spin(60)}"><line x1="${cx}" y1="${cy + 8}" x2="${cx}" y2="3" stroke="#FFF" stroke-width="0.45" stroke-linecap="round"/></g>`}
       <circle cx="${cx}" cy="${cy}" r="2.1" fill="${handC}"/><circle cx="${cx}" cy="${cy}" r="0.9" fill="${bg}"/></svg>`;
@@ -1231,8 +1231,8 @@ function hvPrompt(from, { title, value = '', hint = '', placeholder = '', action
 /** "Locked · Entry · since 7:12 PM": what a confirm sheet says about the device now. */
 function stateLine(h, st, room) {
   const lc = st?.last_changed ? new Date(st.last_changed) : null;
-  const since = lc && Number.isFinite(lc.getTime()) ? `since ${lc.toDateString() === new Date().toDateString() ? timeFmt(lc, h)
-    : lc.toLocaleDateString(h.locale?.language, { weekday: 'short', month: 'short', day: 'numeric' })}` : '';
+  const since = lc && Number.isFinite(lc.getTime()) ? `since ${dayKey(lc, h) === dayKey(new Date(), h) ? timeFmt(lc, h)
+    : zDate(lc, h, { weekday: 'short', month: 'short', day: 'numeric' })}` : '';
   return [stateText(h, st), room, since].filter(Boolean).join(' · ');
 }
 
@@ -1245,7 +1245,76 @@ function relTime(iso) {
   return `${Math.floor(s / 86400)} d`;
 }
 
-const timeFmt = (d, hass) => d.toLocaleTimeString(hass?.locale?.language || undefined, { hour: 'numeric', minute: '2-digit' });
+/* ---- time zone and locale: Home Assistant's, as its own frontend does --------------------------------
+ * The user's profile picks the zone (hass.locale.time_zone): 'server' = Home Assistant's (hass.config.
+ * time_zone), anything else this browser's; 12 / 24 h from hass.locale.time_format, words in
+ * hass.locale.language. "Today", weekdays, the clocks and the times shown go through these (never
+ * toDateString / getHours of the browser's zone), so a screen in another zone — a phone abroad, a
+ * home on wheels whose zone moves with it — shows what Home Assistant does. */
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const _zoneOk = new Map(), _zParts = new Map();
+function hvZone(h) {
+  const z = h?.locale?.time_zone === 'server' ? h?.config?.time_zone : null;
+  if (!z || typeof z !== 'string') return undefined;
+  if (!_zoneOk.has(z)) { let ok = true; try { new Intl.DateTimeFormat('en-US', { timeZone: z }); } catch (e) { ok = false; } _zoneOk.set(z, ok); }
+  return _zoneOk.get(z) ? z : undefined;   // a zone this browser doesn't know: its own
+}
+// this browser's zone, looked at again every minute: a tablet that travels (a home on wheels) changes zone
+// while the page stays open, and a formatter keeps the zone it was made in
+let _bz = '', _bzAt = 0;
+function browserZone() {
+  const t = Date.now();
+  if (t - _bzAt > 60e3) { try { _bz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { _bz = ''; } _bzAt = t; }
+  return _bz;
+}
+/** A moment's date and time in HA's zone: { y, m (1–12), d, H, M, S, wd (0 = Sunday) } */
+function zParts(t, h) {
+  const z = hvZone(h) || browserZone();
+  let f = _zParts.get(z);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', { timeZone: z || undefined, hourCycle: 'h23', weekday: 'short', year: 'numeric', month: 'numeric',
+      day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+    _zParts.set(z, f);
+  }
+  const p = {};
+  for (const x of f.formatToParts(t instanceof Date ? t : new Date(t))) p[x.type] = x.value;
+  return { y: +p.year, m: +p.month, d: +p.day, H: +p.hour % 24, M: +p.minute, S: +p.second, wd: WEEKDAYS.indexOf(p.weekday) };
+}
+const pad2 = (n) => String(n).padStart(2, '0');
+/** A moment's day in HA's zone, 'YYYY-MM-DD' (days compare as these) */
+const dayKey = (t, h) => { const p = zParts(t, h); return `${p.y}-${pad2(p.m)}-${pad2(p.d)}`; };
+const keyNum = (k) => { const [y, m, d] = String(k).split('-').map(Number); return Date.UTC(y, m - 1, d) / 864e5; };
+/** Calendar days from a to b in HA's zone (moments or day keys) */
+const dayDiff = (a, b, h) => Math.round(keyNum(typeof b === 'string' ? b : dayKey(b, h)) - keyNum(typeof a === 'string' ? a : dayKey(a, h)));
+/** The moment a day starts in HA's zone: a day key, or the day of moment t, + add days */
+function zDayStart(h, t = new Date(), add = 0) {
+  const k = typeof t === 'string' ? t : dayKey(t, h);
+  const want = (keyNum(k) + add) * 864e5;
+  const off = (x) => { const q = zParts(x, h); return Date.UTC(q.y, q.m - 1, q.d, q.H, q.M, q.S) - Math.floor(x / 1000) * 1000; };
+  let x = want - off(want);
+  x = want - off(x);   // again: the offset where the day really starts (a DST change that night)
+  return new Date(x);
+}
+/** A day key's words (weekday …) in the dashboard's language — the same anywhere */
+const dayLabel = (k, h, o = { weekday: 'short' }) => new Date(keyNum(k) * 864e5 + 432e5).toLocaleDateString(h?.locale?.language || undefined, { ...o, timeZone: 'UTC' });
+let _sysHour;
+/** Intl options in HA's zone, with its 12 / 24 h (time_format: language, system, 12, 24) */
+function zOpts(h, o = {}) {
+  const r = { ...o }, z = hvZone(h);
+  if (z) r.timeZone = z;
+  if (o.hour) {
+    const tf = h?.locale?.time_format;
+    if (tf === '12') r.hour12 = true;
+    else if (tf === '24') r.hourCycle = 'h23';
+    else if (tf === 'system') {
+      if (_sysHour === undefined) { try { _sysHour = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hourCycle || null; } catch (e) { _sysHour = null; } }
+      if (_sysHour) r.hourCycle = _sysHour;
+    }
+  }
+  return r;
+}
+const zDate = (t, h, o) => new Date(t).toLocaleDateString(h?.locale?.language || undefined, zOpts(h, o));
+const timeFmt = (d, hass) => d.toLocaleTimeString(hass?.locale?.language || undefined, zOpts(hass, { hour: 'numeric', minute: '2-digit' }));
 
 /* ============================================================================================
  * The home model: everything HomeView knows about the house, built from the registries
@@ -1755,13 +1824,13 @@ function getForecast(hass, entity, onUpdate) {
     if (type === 'daily') return fc;
     const days = new Map();
     for (const f of fc) {
-      const k = new Date(f.datetime).toDateString();
-      // day: the local day it's folded into (its first hour can be 00:00 UTC, which fcDay alone would read as the next day)
+      const k = dayKey(new Date(f.datetime), hass);   // the day in HA's zone
+      // day: the day it's folded into (its first hour can be 00:00 UTC, which fcDay alone would read as the next day)
       const d = days.get(k) || { datetime: f.datetime, day: k, temperature: -Infinity, templow: Infinity, precipitation_probability: 0, condition: null };
       d.temperature = Math.max(d.temperature, f.temperature ?? -Infinity);
       d.templow = Math.min(d.templow, f.templow ?? f.temperature ?? Infinity);
       d.precipitation_probability = Math.max(d.precipitation_probability, f.precipitation_probability ?? 0);
-      if (!d.condition || f.is_daytime || new Date(f.datetime).getHours() === 12) d.condition = f.condition;
+      if (!d.condition || f.is_daytime || zParts(f.datetime, hass).H === 12) d.condition = f.condition;
       days.set(k, d);
     }
     return [...days.values()].map((d) => ({ ...d, templow: Number.isFinite(d.templow) ? d.templow : null,
@@ -1772,12 +1841,12 @@ function getForecast(hass, entity, onUpdate) {
 function getEvents(hass, calendars, days, onUpdate) {
   const key = `cal:${calendars.join(',')}:${days}`;
   return cached(key, 5 * 60e3, async () => {
-    const start = new Date(); start.setHours(0, 0, 0, 0);
-    const end = new Date(start.getTime() + days * 86400e3);
+    const start = zDayStart(hass), end = zDayStart(hass, start, days);   // HA's zone
     const all = await Promise.all(calendars.map((c) =>
       hass.callApi('GET', `calendars/${c}?start=${encodeURIComponent(start.toISOString())}&end=${encodeURIComponent(end.toISOString())}`)
         .then((evs) => evs.map((e) => ({ ...e, calendar: c })), () => [])));
-    const parse = (v) => (v.dateTime ? new Date(v.dateTime) : new Date(v.date + 'T00:00:00'));
+    // an all-day date starts at midnight in HA's zone (not the browser's)
+    const parse = (v) => (v.dateTime ? new Date(v.dateTime) : /^\d{4}-\d\d-\d\d$/.test(v.date) ? zDayStart(hass, v.date) : new Date(v.date + 'T00:00:00'));
     return all.flat().map((e) => ({ ...e, startD: parse(e.start), endD: parse(e.end), allDay: !e.start.dateTime }))
       .filter((e) => e.endD > new Date())
       .sort((a, b) => a.startD - b.startD);
@@ -2218,14 +2287,40 @@ const TILE_CSS = `
   background:color-mix(in srgb, var(--hv-fg) 30%, transparent); color:#fff; }
 .t.fader.muted { opacity:.6; }
 .t.fader.muted .fd-ic, .t.fader.muted .fd-fill { filter:grayscale(1); }
-.fc-hl { display:none; font-weight:600; font-size:clamp(12px, 9cqh, 18px); }
-@container (max-height: 300px) { .fc-rows { display:none; } .fc-hl { display:block; } }
 /* the weather's numbers (weatherFoot): each part kept whole; .wxf centred on one line (a second only when
-   they can't fit), .wxs inline in a one-line text */
+   they can't fit; .l: from the left), .wxs inline in a one-line text. span.ic: over a wide tile's big icons */
 .wxf { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; column-gap:.85em; row-gap:.1em; }
+.wxf.l { justify-content:flex-start; }
 .wxp { display:inline-flex; align-items:center; gap:.12em; white-space:nowrap; vertical-align:top; }
 .wxs > .wxp + .wxp { margin-left:.85em; }
-.wxp .ic { display:inline-flex; --mdc-icon-size:1.1em; color:inherit; }
+.t .wxp > span.ic { display:inline-flex; --mdc-icon-size:1.1em; color:inherit; }
+/* a forecast tile (R.forecast): sizes from the width only (cqi), so a phone's tile can take the height
+   its days need (.auto); a fixed tile lists the days that fit whole — the rest wrap into a second
+   column, out of sight */
+.t.fc { align-items:stretch; justify-content:flex-start; text-align:left; padding:5.5% 7% 3%; cursor:default; }
+.fc .up { line-height:1.3; }
+.fc-now { display:flex; align-items:center; gap:.25em; margin:.1em 0 .2em; font-size:clamp(26px, 11cqi, 52px); line-height:1.1; min-width:0; }
+.fc-t { font-weight:300; letter-spacing:-.04em; }
+.fc-now .ic { --mdc-icon-size:.8em; color:inherit; }
+.fc-c { font-size:max(13px, min(.36em, 18px)); font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.fc .wxf { font-weight:500; line-height:1.3; }
+@container (max-width: 250px) { .fc .wxp.x { display:none; } }
+.fc-rows { flex:1; min-height:0; margin-top:.55em; border-top:1px solid var(--hv-line); display:flex; flex-direction:column; flex-wrap:wrap;
+  align-content:flex-start; overflow:hidden; font-size:clamp(13px, 4.4cqi, 17px); }
+.fc.auto .fc-rows { flex:none; flex-wrap:nowrap; }
+.fcr { flex:none; width:100%; height:2.55em; display:grid; grid-template-columns:3.3em 2.1em 2.1em minmax(1.5em, 1fr) 2.3em; column-gap:.55em;
+  align-items:center; font-variant-numeric:tabular-nums; }
+.fcr + .fcr { border-top:.5px solid var(--hv-line); }
+.fcd { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.fci { display:flex; flex-direction:column; align-items:center; justify-content:center; line-height:1; }
+.fci .ic { --mdc-icon-size:1.3em; }
+.fci em { font-style:normal; font-size:.68em; font-weight:700; margin-top:.1em; color:color-mix(in srgb, #0A84FF 72%, var(--hv-fg)); }
+.fcl { text-align:right; color:var(--hv-fg2); }
+.fch { text-align:right; font-weight:600; }
+.fcb { position:relative; height:.3em; border-radius:.15em; background:color-mix(in srgb, var(--hv-fg) 13%, transparent); }
+.fcb > i { position:absolute; top:0; bottom:0; border-radius:inherit; filter:var(--hv-temp-filter, none); }
+.fcb > b { position:absolute; top:50%; width:.46em; height:.46em; margin:-.23em 0 0 -.23em; border-radius:50%; background:#fff;
+  box-shadow:0 0 0 .12em color-mix(in srgb, var(--hv-fg) 75%, transparent); }
 .ag-list { overflow:hidden; flex:1; min-height:0; -webkit-mask-image:linear-gradient(#000 78%, transparent); mask-image:linear-gradient(#000 78%, transparent); }
 .t.slide { padding:0; background:#5E6E72; overflow:hidden; border-radius:var(--hv-radius, 28px); box-shadow:var(--g-photo-lift, 0 8px 22px rgba(0,0,0,.18)); }
 /* glass: a photo or camera still floats: an inner rim over the picture (none in classic) */
@@ -2819,15 +2914,15 @@ R.room = {
 const WX_RAIN_MIN = 20;   // %: a smaller chance isn't mentioned (NWS forecasts leave it out too)
 
 /**
- * The day a forecast entry is for, as toDateString(). A folded day (getForecast) knows its own; a date
- * alone, or a day at 00:00 UTC (Open-Meteo's daily entries), is that calendar day: read as an instant
- * it would be the evening before anywhere west of Greenwich. Any other time is the browser's local day.
+ * The day a forecast entry is for, as a day key ('YYYY-MM-DD'). A folded day (getForecast) knows its own;
+ * a date alone, or a day at 00:00 UTC (Open-Meteo's daily entries), is that calendar day — read as a
+ * moment it would be the evening before anywhere west of Greenwich; any other time, its day in HA's zone.
  */
-function fcDay(f) {
+function fcDay(f, h) {
   if (f?.day) return f.day;
   const s = String(f?.datetime ?? '');
   const m = s.match(/^(\d{4})-(\d\d)-(\d\d)(?:T00:00(?::00(?:\.0+)?)?(?:Z|[+-]00(?::?00)?))?$/);
-  return (m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(s)).toDateString();
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : Number.isFinite(Date.parse(s)) ? dayKey(new Date(s), h) : '';
 }
 
 /**
@@ -2843,7 +2938,7 @@ function weatherGlance(h, st, fc, now = new Date()) {
   const a = st?.attributes || {}, today = fc?.[0] || null;
   const cur = num(a.temperature);
   let hi = num(today?.temperature), lo = num(today?.templow);
-  if (today && cur !== null && fcDay(today) === now.toDateString()) {
+  if (today && cur !== null && fcDay(today, h) === dayKey(now, h)) {
     if (hi !== null) hi = Math.max(hi, cur);
     if (lo !== null) lo = Math.min(lo, cur);
   }
@@ -2864,17 +2959,17 @@ const wxEm = (t) => [...t].reduce((n, c) => n + (c === ' ' ? 0.28 : '°:.,'.incl
  */
 function weatherFoot(g, full = true) {
   const parts = [];
-  const add = (html, txt, icon) => parts.push({ html, em: wxEm(txt) + (icon ? 1.25 : 0) });
+  const add = (html, txt, icon, extra) => parts.push({ html, extra, em: wxEm(txt) + (icon ? 1.25 : 0) });
   const deg = (v) => `${fmt(v, 0)}°`;
   const hl = [g.hi !== null ? `H:${deg(g.hi)}` : '', g.lo !== null ? `L:${deg(g.lo)}` : ''].filter(Boolean);
   if (hl.length) add(hl.join('&nbsp;'), hl.join(' '));
-  if (full && g.feels !== null) add(`Feels ${deg(g.feels)}`, `Feels ${deg(g.feels)}`);
+  if (full && g.feels !== null) add(`Feels ${deg(g.feels)}`, `Feels ${deg(g.feels)}`, false, true);
   const ic = (i) => `<span class="ic"><i data-i="${i}"></i></span>`;
   const pct = (v) => `${fmt(v, 0)}%`;
-  if (g.hum !== null && (full || !hl.length)) add(`${ic('mdi:water-percent')}${pct(g.hum)}`, pct(g.hum), true);
+  if (g.hum !== null && (full || !hl.length)) add(`${ic('mdi:water-percent')}${pct(g.hum)}`, pct(g.hum), true, hl.length > 0);
   if (g.rain !== null) add(`${ic('mdi:weather-rainy')}${pct(g.rain)}`, pct(g.rain), true);
   const title = (p) => (p.html.includes('water-percent') ? ' title="Humidity"' : p.html.includes('weather-rainy') ? ' title="Chance of rain"' : '');
-  return { html: parts.map((p) => `<span class="wxp"${title(p)}>${p.html}</span>`).join(''),
+  return { html: parts.map((p) => `<span class="wxp${p.extra ? ' x' : ''}"${title(p)}>${p.html}</span>`).join(''),
     em: parts.reduce((s, p) => s + p.em, 0) + Math.max(0, parts.length - 1) * 0.85 };
 }
 /** cqi for a centred footer: as before (cap) while the line fits, smaller when it has more to say */
@@ -2883,7 +2978,7 @@ const wxFit = (em, room, cap) => Math.floor(Math.min(cap, room / Math.max(em, 1)
 // ---- weather (big) -----------------------------------------------------------------------
 R.weather = {
   tick: 30e3,
-  key: (h, s) => { const st = h.states[s.entity]; return `${st?.last_updated}|${s.place ? new Date().toDateString() : new Date().getMinutes()}|${tileCacheTag(`fc:${s.entity}`)}`; },
+  key: (h, s) => { const st = h.states[s.entity]; return `${st?.last_updated}|${s.place ? dayKey(new Date(), h) : new Date().getMinutes()}|${tileCacheTag(`fc:${s.entity}`)}`; },
   html(h, s, tile) {
     const st = h.states[s.entity];
     if (!st) return `<div class="t na"><div class="sb">No weather entity</div></div>`;
@@ -2912,7 +3007,7 @@ R.weather = {
     const foot = weatherFoot(g);
     const top = s.place ? `<span style="font-weight:650;font-size:clamp(13px,6cqi,22px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(h.config.location_name || st.attributes.friendly_name || '')}</span>`
       : `<span style="font-weight:650;font-size:clamp(13px,6cqi,22px)">${esc(timeFmt(now, h))}</span>
-        <span class="sb" style="margin:0">${esc(now.toLocaleDateString(h.locale?.language, { weekday: 'long', month: 'short', day: 'numeric' }))}</span>`;
+        <span class="sb" style="margin:0">${esc(zDate(now, h, { weekday: 'long', month: 'short', day: 'numeric' }))}</span>`;
     return `<div class="t" style="justify-content:space-between;padding:6% 6% 5%">
       <div style="display:flex;justify-content:space-between;width:100%;align-items:baseline">${top}</div>
       <div style="font-weight:700;font-size:min(42cqh, 30cqi);line-height:1;letter-spacing:-.04em">${fmt(st.attributes.temperature, 0)}°</div>
@@ -2923,22 +3018,18 @@ R.weather = {
 };
 function tileCacheTag(key) { const c = cache.get(key); return c ? c.ts : 0; }
 
-// ---- weather forecast (widgets) -----------------------------------------------------------
+// ---- weather forecast (widgets; a forecast tile) ---------------------------------------------------
+/** A temperature's colour on the forecast's range bars, as Apple Weather's: blue cold → green → yellow → red hot */
+const tempHue = (t, celsius) => Math.round(clamp(220 - ((celsius ? t * 9 / 5 + 32 : t) - 20) * 2.75, 0, 220));
 R.forecast = {
-  key: (h, s) => `${h.states[s.entity]?.last_updated}|${tileCacheTag(`fc:${s.entity}`)}`,
+  // the day (Today moves at midnight) and the forecast's refresh
+  key: (h, s) => `${h.states[s.entity]?.last_updated}|${tileCacheTag(`fc:${s.entity}`)}|${s.bare ? '' : dayKey(new Date(), h)}`,
   html(h, s, tile) {
     const st = h.states[s.entity];
     const fc = (getForecast(h, s.entity, tile.refresher) || []).slice(0, s.days || 5);
     const [cond, icon] = WEATHER[st?.state] || ['', 'mdi:weather-partly-cloudy'];
     const loc = h.config.location_name || '';
     const g = weatherGlance(h, st, fc);
-    const rows = fc.map((f) => {
-      const d = new Date(f.datetime);
-      return `<div style="display:flex;align-items:center;gap:10px;padding:4px 0">
-        <span style="width:3.2em;font-weight:600">${esc(d.toLocaleDateString(h.locale?.language, { weekday: 'short' }))}</span>
-        <span class="ic" style="--mdc-icon-size:1.3em"><i data-i="${(WEATHER[f.condition] || [])[1] || 'mdi:weather-partly-cloudy'}"></i></span>
-        <span style="margin-left:auto;color:var(--hv-fg2)">${fmt(f.templow, 0)}°</span><span style="width:2.4em;text-align:right;font-weight:600">${fmt(f.temperature, 0)}°</span></div>`;
-    }).join('');
     if (s.bare) {   // the Widgets board: a hand-made HomeView's proportions
       // centred in its area, like the date beside it; the ° hangs outside the centring so the
       // digits sit in the middle. Under it the same numbers as Home's weather tile
@@ -2949,14 +3040,39 @@ R.forecast = {
         <div style="display:flex;align-items:center;gap:.4em;font-weight:600;font-size:min(8.9cqh,5.2cqi)"><span class="ic" style="display:inline-flex;--mdc-icon-size:1.3em"><i data-i="${icon}"></i></span>${esc(cond)}</div>
         ${foot.html ? `<div class="wxf" style="font-weight:500;font-size:min(8cqh,${wxFit(foot.em, 86, 4.7)}cqi)">${foot.html}</div>` : ''}</div>`;
     }
-    const short = weatherFoot(g, false).html;   // only while the tile is too short for the days (.fc-hl)
-    return `<div class="t" style="align-items:stretch;justify-content:flex-start;text-align:left;padding:7%;cursor:default">
+    // a forecast tile: now (place, temperature, condition, the weather line) and a list of days as Apple
+    // Weather's: the day, its icon with the chance of rain, low, a bar of the day's range on the
+    // days' common scale (today's with a dot at the temperature now), high. Its sizes follow the width
+    // only, so a phone's tile can take the height its days need (auto); a fixed tile shows only the
+    // days that fit whole (the list wraps the rest into a hidden column)
+    const today = dayKey(new Date(), h);
+    const cur = num(st?.attributes?.temperature);
+    const celsius = /C/i.test(String(st?.attributes?.temperature_unit || h.config.unit_system?.temperature || ''));
+    const days = fc.map((f, i) => {
+      const now = i === 0 && fcDay(f, h) === today;   // today's row: the same high / low as the weather line
+      const hi = now ? g.hi : num(f.temperature), lo = now ? g.lo : num(f.templow);
+      const p = num(f.precipitation_probability);
+      return { f, now, hi, lo, rain: p !== null && p >= WX_RAIN_MIN ? Math.min(p, 100) : null };
+    });
+    const temps = days.flatMap((d) => [d.hi, d.lo]).concat(days.some((d) => d.now) ? [cur] : []).filter((v) => v !== null);
+    const min = temps.length ? Math.min(...temps) : 0, span = temps.length ? Math.max(...temps) - min || 1 : 1;
+    const pos = (v) => +(((v - min) / span) * 100).toFixed(1);
+    const col = (v) => `hsl(${tempHue(v, celsius)} 75% 52%)`;
+    const rows = days.map((d) => {
+      const a = d.lo ?? d.hi, b = d.hi ?? d.lo;
+      const bar = a === null ? '' : `<i style="left:${pos(a)}%;width:${Math.max(pos(b) - pos(a), 2)}%;background:linear-gradient(90deg,${col(a)},${col(b)})"></i>`;
+      const dot = d.now && cur !== null && a !== null ? `<b style="left:${pos(cur)}%"></b>` : '';
+      return `<div class="fcr"><span class="fcd">${d.now ? 'Today' : esc(fcDay(d.f, h) ? dayLabel(fcDay(d.f, h), h) : '')}</span>
+        <span class="fci"><span class="ic"><i data-i="${(WEATHER[d.f.condition] || [])[1] || 'mdi:weather-partly-cloudy'}"></i></span>${d.rain !== null ? `<em>${fmt(d.rain, 0)}%</em>` : ''}</span>
+        <span class="fcl">${d.lo !== null ? `${fmt(d.lo, 0)}°` : ''}</span><span class="fcb">${bar}${dot}</span><span class="fch">${d.hi !== null ? `${fmt(d.hi, 0)}°` : ''}</span></div>`;
+    }).join('');
+    const foot = weatherFoot(g);
+    const auto = s.phone || (s.size || [])[1] === 'auto' || (s.phoneSpan || [])[1] === 'auto';
+    return `<div class="t fc${auto ? ' auto' : ''}">
       <div class="up">${esc(loc)}</div>
-      <div style="display:flex;align-items:center;gap:10px"><span style="font-size:min(24cqh,72px);font-weight:300;letter-spacing:-.04em">${fmt(st?.attributes?.temperature, 0)}°</span>
-      <span class="ic" style="--mdc-icon-size:min(14cqh,44px)"><i data-i="${icon}"></i></span></div>
-      <div style="font-weight:600;margin-bottom:4%">${esc(cond)}</div>
-      ${short ? `<div class="fc-hl wxs">${short}</div>` : ''}
-      <div class="fc-rows" style="font-size:clamp(12px,4.5cqi,17px);border-top:1px solid var(--hv-line);padding-top:3%">${rows}</div></div>`;
+      <div class="fc-now"><span class="fc-t">${fmt(st?.attributes?.temperature, 0)}°</span><span class="ic"><i data-i="${icon}"></i></span><span class="fc-c">${esc(cond)}</span></div>
+      ${foot.html ? `<div class="wxf l" style="font-size:clamp(11.5px,${wxFit(foot.em, 84, 4.6)}cqi,16px)">${foot.html}</div>` : ''}
+      ${rows ? `<div class="fc-rows">${rows}</div>` : ''}</div>`;
   },
   action: (h, s, tile) => moreInfo(tile, s.entity),
 };
@@ -2966,7 +3082,7 @@ R.forecast = {
 R.tonight = {
   tick: 60e3,
   key: (h, s) => [s.alarm, ...s.locks, ...s.openings].map((id) => h.states[id]?.state).join('|')
-    + `|${s.calendars.length ? tileCacheTag(`cal:${s.calendars.join(',')}:14`) : ''}|${new Date().toDateString()}`,
+    + `|${s.calendars.length ? tileCacheTag(`cal:${s.calendars.join(',')}:14`) : ''}|${dayKey(new Date(), h)}`,
   html(h, s, tile) {
     const row = (icon, tone, text) => `<div class="tn-row" style="display:flex;align-items:center;gap:.6em;padding:.32em 0">
       <span class="ic" style="display:inline-flex;--mdc-icon-size:1.25em;color:${tone ? HV_TONES[tone] : 'var(--hv-fg2)'}"><i data-i="${icon}"></i></span>
@@ -2990,8 +3106,7 @@ R.tonight = {
     sum(s.openings, 'open', 'All closed', ['mdi:door-closed', 'mdi:door-open'], 'doors');
     if (s.calendars.length) {
       const evs = filterEvents(getEvents(h, s.calendars, 14, tile.refresher), s);
-      const t = new Date(); t.setDate(t.getDate() + 1); t.setHours(0, 0, 0, 0);
-      const t2 = new Date(t.getTime() + 86400e3);
+      const t = zDayStart(h, new Date(), 1), t2 = zDayStart(h, new Date(), 2);   // tomorrow in HA's zone
       const first = (evs || []).find((e) => e.startD >= t && e.startD < t2) || (evs || []).find((e) => e.allDay && e.startD < t2 && e.endD > t);
       rows.push(row('mdi:calendar-blank-outline', null, evs === undefined ? 'Tomorrow: …' : first
         ? `Tomorrow ${first.allDay ? '' : `${timeFmt(first.startD, h)} `}· ${first.summary || 'Event'}` : 'Nothing tomorrow'));
@@ -3011,8 +3126,8 @@ R.clock = {
   tick: 5000,
   key: () => String(Math.floor(Date.now() / 60e3)),
   html(h, s) {
-    const n = new Date();
-    const sec = n.getSeconds() + n.getMilliseconds() / 1000, min = n.getMinutes() + sec / 60, hr = (n.getHours() % 12) + min / 60;
+    const n = new Date(), zp = zParts(n, h);   // HA's zone
+    const sec = zp.S + n.getMilliseconds() / 1000, min = zp.M + sec / 60, hr = (zp.H % 12) + min / 60;
     let ticks = '';
     for (let i = 0; i < 60; i++) {
       const major = i % 5 === 0;
@@ -3037,17 +3152,17 @@ R.clock = {
 // ---- date (widgets) ------------------------------------------------------------------------
 R.date = {
   tick: 60e3,
-  key: (h) => `${new Date().toDateString()}|${h.states['sun.sun']?.last_updated}`,
+  key: (h) => `${dayKey(new Date(), h)}|${h.states['sun.sun']?.last_updated}`,
   html(h, s = {}) {
-    const n = new Date(), lang = h.locale?.language;
+    const n = new Date(), dd = zParts(n, h).d;   // HA's zone
     const sun = h.states['sun.sun'];
     if (s.bare) {   // the Widgets board: a hand-made HomeView's proportions, top-aligned
       const t2 = (iso) => (iso ? timeFmt(new Date(iso), h).replace(/\s?[AP]M$/i, '') : '');
       const item = (iso, ic) => `<span style="display:inline-flex;align-items:center;gap:.25em;white-space:nowrap"><span class="ic" style="display:inline-flex;--mdc-icon-size:1.2em"><i data-i="${ic}"></i></span>${esc(t2(iso))}</span>`;
       return `<div class="t" style="cursor:default;background:transparent;border:none;box-shadow:none;justify-content:flex-start;padding:4.7cqh 6.8cqi">
-        <div style="font-weight:700;font-size:min(11.5cqh,14cqi);letter-spacing:-.01em;line-height:1.05;white-space:nowrap"><span style="color:var(--hv-accent-tx, var(--hv-accent))">${esc(n.toLocaleDateString(lang, { weekday: 'short' }))}</span>
-        <span style="color:var(--hv-fg2)">${esc(n.toLocaleDateString(lang, { month: 'short' }))}</span></div>
-        <div style="font-weight:700;font-size:min(47cqh,57cqi);line-height:.92;letter-spacing:-.045em;margin-top:3.8cqh">${n.getDate()}</div>
+        <div style="font-weight:700;font-size:min(11.5cqh,14cqi);letter-spacing:-.01em;line-height:1.05;white-space:nowrap"><span style="color:var(--hv-accent-tx, var(--hv-accent))">${esc(zDate(n, h, { weekday: 'short' }))}</span>
+        <span style="color:var(--hv-fg2)">${esc(zDate(n, h, { month: 'short' }))}</span></div>
+        <div style="font-weight:700;font-size:min(47cqh,57cqi);line-height:.92;letter-spacing:-.045em;margin-top:3.8cqh">${dd}</div>
         ${sun ? `<div style="display:flex;gap:.6em;justify-content:center;font-weight:600;font-size:min(4.7cqh,5.7cqi);margin-top:3cqh;color:var(--hv-fg2)">${item(sun.attributes.next_rising, 'mdi:weather-sunset-up')}${item(sun.attributes.next_setting, 'mdi:weather-sunset-down')}</div>` : ''}</div>`;
     }
     const t = (iso) => (iso ? timeFmt(new Date(iso), h) : '');
@@ -3055,20 +3170,17 @@ R.date = {
       <span><span class="ic" style="display:inline-flex;--mdc-icon-size:1.2em;vertical-align:-3px"><i data-i="mdi:weather-sunset-up"></i></span> ${esc(t(sun.attributes.next_rising))}</span>
       <span><span class="ic" style="display:inline-flex;--mdc-icon-size:1.2em;vertical-align:-3px"><i data-i="mdi:weather-sunset-down"></i></span> ${esc(t(sun.attributes.next_setting))}</span></div>` : '';
     return `<div class="t" style="cursor:default;background:transparent;border:none;box-shadow:none">
-      <div style="font-weight:700;font-size:min(14cqh,13cqi);letter-spacing:-.02em"><span style="color:var(--hv-accent)">${esc(n.toLocaleDateString(lang, { weekday: 'short' }))}</span>
-      <span style="color:var(--hv-fg2)">${esc(n.toLocaleDateString(lang, { month: 'short' }))}</span></div>
-      <div style="font-weight:700;font-size:min(48cqh,40cqi);line-height:1">${n.getDate()}</div>${sunRow}</div>`;
+      <div style="font-weight:700;font-size:min(14cqh,13cqi);letter-spacing:-.02em"><span style="color:var(--hv-accent)">${esc(zDate(n, h, { weekday: 'short' }))}</span>
+      <span style="color:var(--hv-fg2)">${esc(zDate(n, h, { month: 'short' }))}</span></div>
+      <div style="font-weight:700;font-size:min(48cqh,40cqi);line-height:1">${dd}</div>${sunRow}</div>`;
   },
 };
 
 // ---- calendar: next event / agenda ---------------------------------------------------------
 function eventWhen(h, e) {
-  const lang = h.locale?.language;
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const d0 = new Date(e.startD); d0.setHours(0, 0, 0, 0);
-  const diff = Math.round((d0 - today) / 86400e3);
+  const diff = dayDiff(new Date(), e.startD, h);   // days in HA's zone
   const day = diff <= 0 ? 'Today' : diff === 1 ? 'Tomorrow'
-    : e.startD.toLocaleDateString(lang, diff < 7 ? { weekday: 'long' } : { weekday: 'short', month: 'short', day: 'numeric' });
+    : zDate(e.startD, h, diff < 7 ? { weekday: 'long' } : { weekday: 'short', month: 'short', day: 'numeric' });
   return { day, time: e.allDay ? 'All day' : timeFmt(e.startD, h) };
 }
 // Calendar tiles' filters (next_event, agenda):
@@ -3087,8 +3199,9 @@ function filterEvents(evs, s) {
 //                         or overlap become one ("Semester Break, New Year's Day"); `weekdays` = the
 //                         working / school days in it. A midweek day off stays one day.
 function joinWeekends(evs, s) {
-  const day = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
-  const wkend = (d) => d.getDay() === 0 || d.getDay() === 6;
+  const h = hvHass;   // HA's zone (the newest hass)
+  const day = (d, n) => zDayStart(h, d, n);
+  const wkend = (d) => { const wd = zParts(d, h).wd; return wd === 0 || wd === 6; };
   const spans = evs.map((e) => {
     if (!e.allDay) return { ...e };
     let a = new Date(e.startD), b = new Date(e.endD);            // b: exclusive
@@ -3118,10 +3231,9 @@ const eventTitle = (e, s) => {
 };
 // an event's dates in a few words: "Sat, Nov 21 – Sun, Nov 29" (all-day ends are exclusive), its length in days
 function eventSpan(h, e) {
-  const lang = h.locale?.language;
-  const d = (x) => x.toLocaleDateString(lang, { weekday: 'short', month: 'short', day: 'numeric' });
+  const d = (x) => zDate(x, h, { weekday: 'short', month: 'short', day: 'numeric' });   // HA's zone
   if (!e.allDay) {
-    const same = e.startD.toDateString() === e.endD.toDateString();
+    const same = dayKey(e.startD, h) === dayKey(e.endD, h);
     return { span: `${d(e.startD)} · ${timeFmt(e.startD, h)}${same ? '' : ` – ${d(e.endD)}`}`, days: Math.max(1, Math.round((e.endD - e.startD) / 86400e3)) };
   }
   const last = new Date(e.endD.getTime() - 86400e3);
@@ -3277,22 +3389,22 @@ function calendarSheetHtml(h, evs, s, { days = CAL_DAYS, colors = {}, now = new 
   if (!evs.length) return `<div class="cal-none">Nothing in ${esc(span)}</div>`;
   // four formatters for the whole list (toLocale…String makes a new one on every call: ~50 ms for 60 events)
   const lang = h.locale?.language || undefined;
-  const F = (o) => { try { return new Intl.DateTimeFormat(lang, o); } catch (e) { return new Intl.DateTimeFormat(undefined, o); } };
+  const F = (o) => { try { return new Intl.DateTimeFormat(lang, zOpts(h, o)); } catch (e) { return new Intl.DateTimeFormat(undefined, zOpts(h, o)); } };   // HA's zone
   const fTime = F({ hour: 'numeric', minute: '2-digit' }), fShort = F({ weekday: 'short', month: 'short', day: 'numeric' }),
     fDay = F({ weekday: 'long', month: 'short', day: 'numeric' }), fWd = F({ weekday: 'short' });
   const time = (d) => fTime.format(d), short = (d) => fShort.format(d);
-  const today = new Date(now); today.setHours(0, 0, 0, 0);
+  const today = dayKey(now, h);
   const several = new Set(evs.map((e) => e.calendar)).size > 1;
   let out = '', lastKey = null;
   for (const e of evs.slice(0, 300)) {
     // an event under way since before today is listed under Today
-    const d0 = new Date(Math.max(e.startD.getTime(), today.getTime())); d0.setHours(0, 0, 0, 0);
-    const diff = Math.round((d0 - today) / 86400e3);
-    if (d0.getTime() !== lastKey) {
+    const k0 = dayKey(e.startD, h), k = k0 < today ? today : k0;   // days in HA's zone
+    const diff = dayDiff(today, k);
+    if (k !== lastKey) {
       if (lastKey !== null) out += '</div>';
-      const day = diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : fDay.format(d0);
+      const day = diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : dayLabel(k, h, { weekday: 'long', month: 'short', day: 'numeric' });
       out += `<div class="pop-sec cal-day">${esc(day)}</div><div class="cal-list">`;
-      lastKey = d0.getTime();
+      lastKey = k;
     }
     const on = !e.allDay && e.startD <= now;
     const when = e.allDay ? 'All day' : on ? 'Now' : time(e.startD);
@@ -3301,7 +3413,7 @@ function calendarSheetHtml(h, evs, s, { days = CAL_DAYS, colors = {}, now = new 
       const n = Math.max(1, Math.round((e.endD - e.startD) / 86400e3));
       if (n > 1) until = `until ${short(new Date(e.endD.getTime() - 86400e3))} · ${n} days`;
     } else {
-      until = `until ${e.endD.toDateString() === (on ? now : e.startD).toDateString() ? '' : `${fWd.format(e.endD)} `}${time(e.endD)}`;
+      until = `until ${dayKey(e.endD, h) === dayKey(on ? now : e.startD, h) ? '' : `${fWd.format(e.endD)} `}${time(e.endD)}`;
     }
     const who = several ? h.states[e.calendar]?.attributes?.friendly_name || '' : '';
     const sub = [who, until, e.location].filter(Boolean).join(' · ');
@@ -3374,11 +3486,10 @@ function personLocated(h, personId, staleMin = LOC_STALE_MIN, now = Date.now()) 
   const at = new Date((src && src.last_updated) || st.last_updated || NaN);
   if (!Number.isFinite(at.getTime())) return null;
   const stale = staleMin > 0 && now - at.getTime() > staleMin * 60e3;
-  const lang = h.locale?.language, day0 = new Date(now); day0.setHours(0, 0, 0, 0);
-  const days = Math.floor((day0 - new Date(at).setHours(0, 0, 0, 0)) / 86400e3);
+  const days = dayDiff(at, new Date(now), h);   // days in HA's zone
   const t = timeFmt(at, h);
-  const when = days <= 0 ? t : days === 1 ? `yesterday ${t}` : days < 7 ? `${at.toLocaleDateString(lang, { weekday: 'short' })} ${t}`
-    : at.toLocaleDateString(lang, { month: 'short', day: 'numeric' });
+  const when = days <= 0 ? t : days === 1 ? `yesterday ${t}` : days < 7 ? `${zDate(at, h, { weekday: 'short' })} ${t}`
+    : zDate(at, h, { month: 'short', day: 'numeric' });
   return { at, stale, text: `${stale ? 'location from' : 'located'} ${when}` };
 }
 /** What a person tile's / hero's redraw depends on for that line: the tracker's update and the stale switch. */
@@ -3489,7 +3600,7 @@ R.energy_now = {
         const L = liveness(h, p);
         if (!L) return '';
         const stale = L.mins >= (s.stale_minutes || 10);
-        const at = new Date(L.last).toLocaleTimeString(h.locale?.language, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+        const at = new Date(L.last).toLocaleTimeString(h.locale?.language, zOpts(h, { hour: 'numeric', minute: '2-digit', second: '2-digit' }));
         return stale
           ? `<span class="live stale" title="Last reading ${esc(at)}">no new reading for ${fmt(L.mins, 0)} min</span>`
           : `<span class="live" title="Last reading ${esc(at)}"><i></i>Live · ${esc(at)}</span>`;
@@ -4054,7 +4165,7 @@ R.member_hero = {
     const pres = ps ? (ps.state === 'home' ? `<span class="pres home"><i></i>Home</span>`
       : `<span class="pres">${esc(hassState(h, ps))}${ps.last_changed ? ` · ${esc(relTime(ps.last_changed))}` : ''}</span>`) : '';
     const where = ps ? `<span class="who">${pres}${loc ? `<span class="loc${loc.stale ? ' stale' : ''}">${esc(loc.text)}</span>` : ''}</span>`
-      : `<span class="sb">${esc(new Date().toLocaleDateString(h.locale?.language, { weekday: 'long', month: 'short', day: 'numeric' }))}</span>`;
+      : `<span class="sb">${esc(zDate(new Date(), h, { weekday: 'long', month: 'short', day: 'numeric' }))}</span>`;
     // the temperature once, big (the header has it to a tenth); the footer says how it feels and the humidity
     const foot = [feel ? `<span><span class="ic" style="--mdc-icon-size:1.2em;color:${KIND_TONES.temperature}"><i data-i="mdi:thermometer"></i></span><em style="color:${cf.t?.color || 'inherit'};margin:0">${feel}</em></span>` : '',
       hu !== null ? `<span><span class="ic" style="--mdc-icon-size:1.2em;color:${KIND_TONES.humidity}"><i data-i="mdi:water-percent"></i></span>${fmt(hu, 0)}%${hfeel ? ` <em style="color:${cf.h?.color || 'inherit'}">${hfeel}</em>` : ''}</span>` : ''].join('');
@@ -4540,7 +4651,15 @@ class HomeViewTile extends HTMLElement {
     // size: … x auto on a HomeView widget (an agenda list …): the rows its content needs, measured
     // after drawing (as cards are); grows with the content, never clipped
     if (card && ((this._spec.size || [])[1] === 'auto' || (this._spec.phoneSpan || [])[1] === 'auto')) {
-      requestAnimationFrame(() => { const hh = Math.ceil(card.scrollHeight); if (hh && hh !== this._hvAutoH) { this._hvAutoH = hh; this._hvAuto?.(); } });
+      // not laid out yet (0: a page being built, a face changing): again a little later, up to ~3 s —
+      // the key doesn't change, so nothing else would measure it
+      const measure = (tries) => {
+        if (this._wrap.firstElementChild !== card) return;   // drawn again since: that draw measures
+        const hh = Math.ceil(card.scrollHeight);
+        if (hh && hh !== this._hvAutoH) { this._hvAutoH = hh; this._hvAuto?.(); }
+        else if (!hh && tries < 12) setTimeout(() => measure(tries + 1), 250);
+      };
+      requestAnimationFrame(() => measure(0));
     }
   }
 
@@ -5584,17 +5703,21 @@ function expandTiles(sec, h) {
  */
 const TIME_FORMATS = ['time', 'date', 'datetime', 'relative', 'until', 'since'];
 const liveTime = (s) => ['relative', 'until', 'since'].includes(s?.format) || (!s?.format && ['last_changed', 'last_updated'].includes(s?.attribute));
-/** A time value -> { d: Date, day: date only, tod: a time of day only } or null */
-function parseTimeValue(v) {
+/** A time value -> { d: Date, day: date only, tod: a time of day only } or null. A time or date without
+ *  an offset (input_datetime) is Home Assistant's own: read in HA's zone (see hvZone) */
+function parseTimeValue(v, h = hvHass) {
   if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
   if (typeof v === 'number') return Number.isFinite(v) ? { d: new Date(v > 1e12 ? v : v * 1000) } : null;
   const s = String(v).trim();
   let m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
-  if (m) { const d = new Date(); d.setHours(+m[1], +m[2], +(m[3] || 0), 0); return { d, tod: true }; }
+  const at = (day, hh, mm, ss) => new Date(zDayStart(h, day).getTime() + ((+hh * 60 + +mm) * 60 + +(ss || 0)) * 1000);
+  if (m) return { d: at(new Date(), m[1], m[2], m[3]), tod: true };
   m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (m) return { d: new Date(+m[1], +m[2] - 1, +m[3]), day: true };
-  if (!/^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}/.test(s)) return null;
-  const d = new Date(s.replace(' ', 'T'));   // no offset: local time
+  if (m) return { d: zDayStart(h, `${m[1]}-${m[2]}-${m[3]}`), day: true };
+  if (/[zZ]$|[+-]\d\d:?\d\d$/.test(s)) { const d = new Date(s.replace(' ', 'T')); return Number.isFinite(d.getTime()) ? { d } : null; }
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const d = at(`${m[1]}-${m[2]}-${m[3]}`, m[4], m[5], m[6]);   // no offset: HA's zone
   return Number.isFinite(d.getTime()) ? { d } : null;
 }
 const _relFmts = new Map();
@@ -5614,11 +5737,10 @@ function fmtTimeValue(h, t, f, now = Date.now()) {
   const lang = h?.locale?.language || undefined;
   let d = new Date(t.d.getTime());
   // a time of day: its next (until / relative) or last (since) time
-  if (t.tod && (f === 'until' || f === 'relative') && d.getTime() < now - 30e3) d.setDate(d.getDate() + 1);
-  if (t.tod && f === 'since' && d.getTime() > now) d.setDate(d.getDate() - 1);
-  const dayOf = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const days = Math.round((dayOf(d) - dayOf(new Date(now))) / 864e5);
-  const dateText = (o) => d.toLocaleDateString(lang, o);
+  if (t.tod && (f === 'until' || f === 'relative') && d.getTime() < now - 30e3) d = new Date(d.getTime() + 864e5);
+  if (t.tod && f === 'since' && d.getTime() > now) d = new Date(d.getTime() - 864e5);
+  const days = dayDiff(new Date(now), d, h);   // calendar days in HA's zone
+  const dateText = (o) => zDate(d, h, o);
   switch (f) {
     case 'time': return t.day ? dateText({ weekday: 'short', month: 'short', day: 'numeric' }) : timeFmt(d, h);
     case 'date': return dateText({ weekday: 'short', month: 'short', day: 'numeric' });
@@ -5650,7 +5772,7 @@ function valueText(h, st, s) {
   const raw = stateValue(st, attr);
   const ff = f || (own ? 'relative' : null);
   if (ff) {
-    const t = parseTimeValue(raw);
+    const t = parseTimeValue(raw, h);
     if (t) return fmtTimeValue(h, t, ff);
     if (!attr) return stateText(h, st);   // not a time: as Home Assistant says it
   }
@@ -6166,7 +6288,7 @@ const PAGE_CSS = `
 .page { overflow-x:hidden; min-height:calc(100vh - var(--header-height, 56px)); background:var(--hv-bg); color:var(--hv-fg); font-family:${FONT};
   padding:var(--hv-pad) var(--hv-pad) calc(var(--hv-pad) * 2); -webkit-font-smoothing:antialiased; }
 /* the night face: photos and camera stills dimmed */
-.page.night { --hv-photo-filter:brightness(.55) saturate(.8); }
+.page.night { --hv-photo-filter:brightness(.55) saturate(.8); --hv-temp-filter:saturate(.55) brightness(.85); }
 .head { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:12px 20px; margin-bottom:calc(var(--hv-gap) * 1.2); }
 .date { font-size:13px; font-weight:650; letter-spacing:.06em; text-transform:uppercase; color:var(--hv-fg2); }
 .title { font-size:clamp(30px, 4vw, 34px); font-weight:750; letter-spacing:-.02em; line-height:1.15; display:flex; align-items:center; gap:10px; }
@@ -6511,6 +6633,10 @@ homeview-strategy-editor { display:block; }
 /* room for the dots under the last tiles (phones scroll to the bottom) */
 .page.has-dots { padding-bottom:calc(var(--hv-pad) * 2 + 20px); }
 .page.boardpage.has-dots { padding-bottom:0; }
+/* Widgets: the board keeps the dots' row free (they float at the screen's bottom edge, 44 px, over whatever
+   sits in the middle of the last row: the phone's weather or Up next, a portrait tablet's weather without
+   an agenda); its bottom padding is the dots' row and a little air */
+.page.boardpage.has-dots .board { padding-bottom:calc(env(safe-area-inset-bottom, 0px) + 50px); }
 /* reduced motion: no wiggle or pulse; a critical banner gets a steady ring instead */
 @media (prefers-reduced-motion: reduce) {
   .dots, .dot, .drow, .drow::before, .dot::before, .dname, .fsb, .board > canvas.aura { transition:none; }
@@ -6981,20 +7107,25 @@ class HomeViewPage extends HTMLElement {
           continue;
         }
         if (t.kind === 'room') { out.push({ ...t, section: true }); continue; }
+        // a forecast: as tall as its days need (it used to get 5 rows whatever it held, and cut the last days);
+        // a small weather tile: the one-line weather, 2 rows (it got 5)
+        if (t.kind === 'forecast' && !t.bare && !t.phoneSpan) { out.push({ ...t, phoneSpan: [2, 'auto'] }); continue; }
+        if (t.kind === 'weather' && !t.phoneSpan && !t.place && (t.size?.[1] ?? 2) < 2) { out.push({ ...t, compact: true, phoneSpan: [2, 2] }); continue; }
         if (['entity', 'room_lights', 'energy_device', 'room_power', 'add'].includes(t.kind) && !sec.layout) { out.push({ ...t, row: true }); continue; }
         out.push(t);
       }
       sec.tiles = out;
     }
     // Home on a phone: the controls first — favourites and Lights, then the scenes (two to a row),
-    // then weather (compact), camera, next event and air (they used to fill the first screen)
+    // then the weather with the next days (a forecast tile: now, the weather line, today + 4 days),
+    // camera, next event and air (they used to fill the first screen)
     const mi = this._config.page === 'home' ? page.sections.findIndex((x) => x.main) : -1;
     if (mi >= 0) {
       const main = page.sections[mi];
       const GLANCE = ['weather', 'camera', 'next_event', 'air'];
       const controls = main.tiles.filter((t) => !GLANCE.includes(t.kind));
       const glance = GLANCE.flatMap((k) => main.tiles.filter((t) => t.kind === k))
-        .map((t) => (t.kind === 'weather' ? { ...t, compact: true, phoneSpan: [2, 3] } : t));
+        .map((t) => (t.kind === 'weather' ? { ...t, kind: 'forecast', days: 5, phoneSpan: [2, 'auto'] } : t));
       const si = page.sections.findIndex((x) => x.scenes);
       const scenes = si >= 0 ? { ...page.sections[si], layout: undefined, tiles: page.sections[si].tiles.map((t) => ({ ...t, row: true })) } : null;
       const out = [];
@@ -7711,7 +7842,7 @@ class HomeViewPage extends HTMLElement {
     const sev = (p, d) => (p.alert ? 0 : p.tone === 'warn' ? 2 : 4) - (d?.pill === 'warnings' ? 1 : 0);
     const shownPills = this._editing ? pills : [...pills].sort((a, b) => sev(a[1], a[2]) - sev(b[1], b[2]));
     const people = page.people && cfg.people_chips !== false ? m.persons : [];
-    const today = new Date().toLocaleDateString(h.locale?.language, { weekday: 'long', month: 'long', day: 'numeric' });
+    const today = zDate(new Date(), h, { weekday: 'long', month: 'long', day: 'numeric' });   // HA's zone
     const editing = this._editing;
     const canEdit = h.user?.is_admin && cfg.edit_button !== false;
     if (this._updEnt === undefined) this._updEnt = findUpdateEntity(h);

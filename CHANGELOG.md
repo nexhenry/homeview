@@ -12,9 +12,23 @@
   weather entity's `apparent_temperature`), the humidity, and the chance of rain from 20 % with a rain icon.
   Before, Home's tile showed the chance of rain — even 0 % — with a water drop that read as humidity, and the
   Widgets weather had no humidity at all. What your weather provider doesn't give is left out, and the line
-  gets a little smaller rather than wrap. A phone's one-line weather and the small weather tiles show the high,
-  low and chance of rain (now from 20 %, was 10 %). A daily forecast dated midnight UTC (Open-Meteo) now counts
-  as today west of Greenwich too, so its high and low include the current temperature, as other providers' do.
+  gets a little smaller rather than wrap. Small weather tiles show the high, low and chance of rain (now from
+  20 %, was 10 %). A daily forecast dated midnight UTC (Open-Meteo) now counts as that day everywhere, so its
+  high and low include the current temperature and its days have the right weekday west of Greenwich.
+- **The forecast tile, redone after Apple Weather's 10-day list:** the place, the temperature and condition, the
+  same weather line, then a row per day — *Today* first, the day's icon with its chance of rain (from 20 %), the
+  low, a bar of the day's range on the days' common scale (today's with a dot at the temperature now) and the
+  high. It shows only the days that fit whole (it used to cut the last ones off, on every screen).
+- **Forecasts on phones:** Home's weather on a phone now lists today and the next four days (the tile used to
+  be tall and hold one line), and any forecast tile is as tall as its days need (every one used to get the
+  same height and lose its last days); a small weather tile takes two rows instead of five.
+- **Widgets:** the page dots no longer sit over the last row's tiles (a phone's Up next or weather, a
+  portrait tablet's weather without an agenda): the board keeps their row free.
+- **Your time zone and clock, as Home Assistant shows them:** dates, *Today*, weekdays, the clocks, the
+  screensaver, event and "located" times, the night face's hours and the agenda's days follow your profile's
+  *Time zone* (Server or Local) and *Time format* (12 / 24 h), in your language — so a phone abroad or a home
+  on wheels shows the home's day and time when the profile says Server. Energy's "today" still starts at this
+  screen's midnight.
 
 ## 1.0.2 — 2026-11-24
 

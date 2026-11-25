@@ -57,9 +57,9 @@ across, each room starting with a slim bar (name, comfort, temperature · humidi
 then amber), and the pills **wrap onto as many lines as they need**; on a phone the chips and people
 share one row. Nothing on Home scrolls sideways, so a sideways swipe anywhere there changes the page.
 **Home on a phone puts the
-controls first** — favourites and Lights, then the scenes two to a row, then the weather (one compact
-line), camera, next event and air quality — and **phones open on Home** (tablets on the first page,
-Widgets); `start:` changes that.
+controls first** — favourites and Lights, then the scenes two to a row, then the weather with today and
+the next four days, camera, next event and air quality — and **phones open on Home** (tablets on the first
+page, Widgets); `start:` changes that.
 Favourites: `phone_favorites: [light.kitchen, …]` or per person
 `{ alex: [...], zoe: [...] }` (default: the main rooms' lights, then the locks).
 
@@ -109,7 +109,8 @@ show it only then. Room summaries show the temperature once, big, and below it h
 feels and its humidity. Home's weather tile names your home instead of repeating the time and date
 (the header has the date, the clock the time); under the condition it and the Widgets weather show the
 same line: today's high and low, how it feels (when that's 2 °F or 1 °C off), the humidity and the
-chance of rain (from 20 %). The next event reads "Up next · <calendar>"; tap it
+chance of rain (from 20 %); a forecast tile lists the days as Apple Weather does. Dates and times follow your profile's
+*Time zone* and *Time format*, as Home Assistant does. The next event reads "Up next · <calendar>"; tap it
 (or the Widgets page's Up next) for the next 30 days of events, by day, and hold it for Home
 Assistant's calendar dialog (`calendar_days`).
 

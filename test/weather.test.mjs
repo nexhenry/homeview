@@ -11,7 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { loadHomeView, makeHass, El } from './harness.mjs';
 
 await loadHomeView();   // the browser stubs
-const NAMES = ['R', 'PAGES', 'buildModel', 'cache', 'getForecast', 'weatherGlance', 'weatherFoot', 'wxFit', 'fcDay', 'WX_RAIN_MIN'];
+const NAMES = ['R', 'PAGES', 'buildModel', 'cache', 'getForecast', 'weatherGlance', 'weatherFoot', 'wxFit', 'fcDay', 'dayLabel', 'WX_RAIN_MIN',
+  'HomeViewPage', 'tempHue'];
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = mkdtempSync(join(tmpdir(), 'homeview-weather-'));
 writeFileSync(join(dir, 'hv.mjs'), `${readFileSync(join(here, '..', 'dist', 'homeview.js'), 'utf8')}\nexport { ${NAMES.join(', ')} };\n`);
@@ -40,14 +41,15 @@ test('high / low: today\'s forecast, widened by the current temperature only whe
 });
 
 test('a forecast day\'s date: a date alone or 00:00 UTC (Open-Meteo) is that day, also west of Greenwich', () => {
+  const h = makeHass();   // this test's browser: Los Angeles
   assert.equal(new Date('2026-11-25T00:00:00+00:00').toDateString(), 'Tue Nov 24 2026');   // why: read as an instant
-  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00+00:00' }), 'Wed Nov 25 2026');
-  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00Z' }), 'Wed Nov 25 2026');
-  assert.equal(hv.fcDay({ datetime: '2026-11-25' }), 'Wed Nov 25 2026');
-  assert.equal(hv.fcDay({ datetime: '2026-11-25T06:00:00+00:00' }), 'Tue Nov 24 2026');   // a real time: 10 pm local
-  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00-08:00' }), 'Wed Nov 25 2026');
-  assert.equal(hv.fcDay({ datetime: '2026-11-26T00:00:00+00:00', day: 'Wed Nov 25 2026' }), 'Wed Nov 25 2026');   // a folded day knows its own
-  assert.equal(hv.fcDay({}), 'Invalid Date');
+  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00+00:00' }, h), '2026-11-25');
+  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00Z' }, h), '2026-11-25');
+  assert.equal(hv.fcDay({ datetime: '2026-11-25' }, h), '2026-11-25');
+  assert.equal(hv.fcDay({ datetime: '2026-11-25T06:00:00+00:00' }, h), '2026-11-24');   // a real time: 10 pm here
+  assert.equal(hv.fcDay({ datetime: '2026-11-25T00:00:00-08:00' }, h), '2026-11-25');
+  assert.equal(hv.fcDay({ datetime: '2026-11-26T00:00:00+00:00', day: '2026-11-25' }, h), '2026-11-25');   // a folded day knows its own
+  assert.equal(hv.fcDay({}, h), '');
   // Open-Meteo's today: the current temperature counts (it didn't, read as yesterday evening)
   assert.equal(glance({ temperature: 66 }, [day({ datetime: '2026-11-25T00:00:00+00:00' })]).hi, 66);
 });
@@ -62,7 +64,7 @@ test('folded forecasts (twice-daily / hourly) carry their local day', async () =
   hv.getForecast(h, 'weather.nws', () => done());
   await updated;
   const fc = hv.getForecast(h, 'weather.nws');
-  assert.deepEqual(fc.map((d) => d.day), ['Wed Nov 25 2026', 'Thu Nov 26 2026']);
+  assert.deepEqual(fc.map((d) => d.day), ['2026-11-25', '2026-11-26']);
   assert.deepEqual([fc[1].temperature, fc[1].templow, fc[0].precipitation_probability], [62, 48, 30]);
 });
 
@@ -127,7 +129,7 @@ test('Home\'s weather tile, the phone\'s line, a small tile and the Widgets weat
   const m = hv.buildModel(h, {});
   const home = hv.PAGES.home(h, m, {}).sections[0].tiles.find((t) => t.kind === 'weather');
   const widgets = hv.PAGES.widgets(h, m, {}, {}, { rebuilder() {} }).board.find((t) => t.kind === 'forecast');
-  const foot = (html) => text(html.match(/<div class="wxf"[^>]*>([\s\S]*?)<\/div>/)[1]);
+  const foot = (html) => text(html.match(/<div class="wxf[^"]*"[^>]*>([\s\S]*?)<\/div>/)[1]);
   const big = draw(h, home), board = draw(h, widgets);
   assert.equal(foot(big), 'H:64° L:53° Feels 59° 68% 30%');
   assert.equal(foot(board), foot(big));
@@ -137,8 +139,8 @@ test('Home\'s weather tile, the phone\'s line, a small tile and the Widgets weat
   assert.doesNotMatch(compact, /water-percent|Feels/);   // the one line stays short
   const small = draw(h, { kind: 'weather', entity: 'weather.home', size: [2, 1] });
   assert.match(text(small), /H:64° L:53° 30%$/);
-  const tall = draw(h, { kind: 'forecast', entity: 'weather.home' });
-  assert.match(tall, /class="fc-hl wxs">.*H:64°.*30%/);
+  const list = draw(h, { kind: 'forecast', entity: 'weather.home' });   // a forecast tile: the same line over its days
+  assert.equal(foot(list), foot(big));
 });
 
 test('°C homes: the same parts in their own numbers', () => {
@@ -146,4 +148,55 @@ test('°C homes: the same parts in their own numbers', () => {
   seed('weather.home', [day({ datetime: new Date().toISOString(), temperature: 9, templow: 3.6, precipitation_probability: 80 })]);
   const html = draw(h, { kind: 'weather', entity: 'weather.home', size: [2, 2], place: true });
   assert.equal(text(html.match(/<div class="wxf"[^>]*>([\s\S]*?)<\/div>/)[1]), 'H:9° L:4° Feels 4° 91% 80%');
+});
+
+// ---- the forecast tile (a list of days, as Apple Weather's) ---------------------------------------------
+const rowsOf = (html) => [...html.matchAll(/<div class="fcr">([\s\S]*?)<\/span><\/div>/g)].map((m) => text(m[0]));
+
+test('forecast rows: Today first, then weekdays — midnight-UTC days (Open-Meteo) get their own weekday here', () => {
+  const h = makeHass({ extra: { 'weather.om': { state: 'cloudy', attributes: { temperature: 60, temperature_unit: '°F' } } } });
+  // west of Greenwich 2027-01-05T00:00Z is Monday evening; the forecast means Tuesday
+  seed('weather.om', ['2027-01-05', '2027-01-06', '2027-01-07'].map((d, i) => ({ datetime: `${d}T00:00:00+00:00`, temperature: 60 + i, templow: 50, condition: 'cloudy' })));
+  assert.deepEqual(rowsOf(draw(h, { kind: 'forecast', entity: 'weather.om' })).map((r) => r.split(' ')[0]), ['Tue', 'Wed', 'Thu']);
+  assert.equal(hv.dayLabel(hv.fcDay({ datetime: '2027-01-05T00:00:00+00:00' }, h), h), 'Tue');
+  assert.equal(hv.dayLabel('2027-01-05', { locale: { language: 'de' } }, { weekday: 'long' }), 'Dienstag');   // the dashboard's language
+  // today's entry says Today, and has the weather line's high / low (the current temperature counts)
+  const w = makeHass({ extra: { 'weather.home': { state: 'rainy', attributes: { temperature: 66, temperature_unit: '°F', humidity: 90 } } } });
+  seed('weather.home', [day({ datetime: new Date().toISOString(), temperature: 61, templow: 50, precipitation_probability: 80 }), day({ datetime: TOMORROW, temperature: 57, templow: 46, precipitation_probability: 10 })]);
+  const html = draw(w, { kind: 'forecast', entity: 'weather.home' });
+  const rows = rowsOf(html);
+  assert.match(rows[0], /^Today 80% 50° 66°$/);   // 66: now, warmer than the forecast's 61
+  assert.match(rows[1], /^\w{3} 46° 57°$/);   // 10 %: no chance shown
+  assert.match(text(html.match(/<div class="wxf[^>]*>([\s\S]*?)<\/div>/)[1]), /^H:66° L:50° /);
+  assert.equal((html.match(/<b style="left:/g) || []).length, 1);   // the "now" dot: today's row only
+});
+
+test('forecast rows: range bars on the days\' common scale, coloured cold to hot; nothing missing breaks a row', () => {
+  const h = makeHass({ extra: { 'weather.x': { state: 'sunny', attributes: { temperature: 70, temperature_unit: '°F' } } } });
+  seed('weather.x', [{ datetime: TOMORROW, temperature: 80, templow: 60, condition: 'sunny' }, { datetime: '2027-01-06T12:00:00-08:00', temperature: 70, templow: null, condition: 'cloudy' },
+    { datetime: '2027-01-07T12:00:00-08:00', temperature: null, templow: null, condition: 'fog' }]);
+  const html = draw(h, { kind: 'forecast', entity: 'weather.x' });
+  const bars = [...html.matchAll(/<i style="left:([\d.]+)%;width:([\d.]+)%/g)].map((m) => [+m[1], +m[2]]);
+  assert.deepEqual(bars, [[0, 100], [50, 2]]);   // 60–80 is the whole scale; a high alone is a mark at 70
+  assert.equal(rowsOf(html).length, 3);
+  assert.match(rowsOf(html)[2], /^\w{3}$/);   // no numbers: just the day and its icon
+  assert.doesNotMatch(html, /NaN|undefined|—°/);
+  assert.ok(hv.tempHue(20) > hv.tempHue(50) && hv.tempHue(50) > hv.tempHue(80) && hv.tempHue(100) === 0);
+  assert.equal(hv.tempHue(10, true), hv.tempHue(50));   // 10 °C = 50 °F
+});
+
+test('a forecast tile on a phone is as tall as its days (auto); a fixed tile shows whole days only (.auto off)', () => {
+  const h = makeHass();
+  seed('weather.home', [day({ datetime: new Date().toISOString() }), day({ datetime: TOMORROW })]);
+  assert.match(draw(h, { kind: 'forecast', entity: 'weather.home', phoneSpan: [2, 'auto'] }), /class="t fc auto"/);
+  assert.match(draw(h, { kind: 'forecast', entity: 'weather.home', size: [2, 2] }), /class="t fc"/);
+  // the phone transform: forecasts auto, small weather tiles one line on 2 rows (both used to get 5 rows)
+  const p = new hv.HomeViewPage();
+  const page = { sections: [{ tiles: [{ kind: 'forecast', entity: 'weather.home', size: [2, 2] }, { kind: 'forecast', entity: 'weather.home', phoneSpan: [2, 4] },
+    { kind: 'weather', entity: 'weather.home', size: [2, 1] }, { kind: 'weather', entity: 'weather.home', size: [2, 2] }] }] };
+  p._config = { page: 'custom' };
+  p._phonePage(h, {}, page);
+  const t = page.sections[0].tiles;
+  assert.deepEqual(t.map((x) => [x.kind, x.phoneSpan, !!x.compact]), [['forecast', [2, 'auto'], false], ['forecast', [2, 4], false],
+    ['weather', [2, 2], true], ['weather', undefined, false]]);
 });
