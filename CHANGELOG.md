@@ -22,6 +22,17 @@
 - **Forecasts on phones:** Home's weather on a phone now lists today and the next four days (the tile used to
   be tall and hold one line), and any forecast tile is as tall as its days need (every one used to get the
   same height and lose its last days); a small weather tile takes two rows instead of five.
+- **The weather where you are, on your phone (opt-in, `weather_location: phone`):** away from home, the forecast
+  on a phone's Home shows the weather where its user is, with a location arrow and the place's name (the town
+  from the Companion app's geocoded location, else the zone, else *Current location*); *Today* and the weekdays
+  are that place's. The location is the user's own person's GPS tracker (the Companion app) when it reported in
+  the last 30 minutes to within 2 km, else the browser's, only if the browser already shares it with Home
+  Assistant (HomeView never asks for it). Within 10 km of home, on tablets and Widgets, with the option off (the
+  default), or when anything is unknown or Open-Meteo doesn't answer within 3 seconds, you get your weather
+  entity as before. **Privacy:** with the option on, the phone sends its location, rounded to about 1 km, to
+  [Open-Meteo](https://open-meteo.com) (free, no key; credited on the tile) — only while it's away and the tile
+  is on screen, at most once per 15 minutes and 5 km — and Open-Meteo keeps server logs for up to 90 days. Also
+  in the settings editor: *Weather on phones*.
 - **Widgets:** the page dots no longer sit over the last row's tiles (a phone's Up next or weather, a
   portrait tablet's weather without an agenda): the board keeps their row free.
 - **Your time zone and clock, as Home Assistant shows them:** dates, *Today*, weekdays, the clocks, the

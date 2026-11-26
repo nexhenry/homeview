@@ -191,6 +191,11 @@
       "example": "weather.home"
     },
     {
+      "name": "weather_location", "group": "show", "type": "string", "values": ["home", "phone"], "default": "home", "since": "1.0.3", "editor": true,
+      "description": "Which weather a phone's Home shows. `home`: the `weather` entity's, as on every screen. `phone`: away from home (more than 10 km, or outside a larger home zone), the forecast on a phone's Home is the weather **where its user is**: from their person's GPS tracker (the [Companion app](https://companion.home-assistant.io)) when it reported in the last 30 minutes to within 2 km, else from the browser, only if it already shares its location with Home Assistant (HomeView never asks). A location arrow and the place's name (the town from the Companion app's geocoded location sensor, else the zone, else Current location) show it isn't home's; *Today* and the weekdays are that place's. The weather comes from [Open-Meteo](https://open-meteo.com) (free, no key, [CC BY 4.0](https://open-meteo.com/en/licence), credited on the tile): **the phone sends its location, rounded to about 1 km, to Open-Meteo** — only while it's away and the tile is on screen, once per 15 minutes and 5 km — and Open-Meteo keeps server logs for up to 90 days. If it doesn't answer within 3 seconds, or anything is unknown, the tile shows the `weather` entity. Tablets, Widgets and your own forecast tiles always show the `weather` entity; a tap opens its dialog.",
+      "example": "phone"
+    },
+    {
       "name": "cameras", "group": "show", "type": "entity[]", "auto": "every camera", "since": "0.1.0", "editor": true,
       "description": "The cameras on the Cameras page.",
       "example": ["camera.front_door", "camera.garden"]

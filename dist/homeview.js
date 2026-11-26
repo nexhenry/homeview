@@ -80,7 +80,8 @@ const KNOWN_OPTIONS = ['type', 'title', 'theme', 'pages', 'pages_config', 'room_
   'people_chips', 'energy', 'tile_size', 'max_columns', 'swipe', 'custom_pages', 'edit_button', 'update_notice',
   'kiosk', 'kiosk_chip', 'members', 'living_rooms', 'widgets', 'avatars', 'phone_favorites', 'access',
   'comfort', 'comfort_thermostat', 'comfort_margin', 'comfort_limits', 'screensaver', 'rows_on_screen', 'ui_edits', 'from', 'edits', 'font', 'warnings',
-  'desktop_layout', 'start', 'night', 'page_dots', 'guest', 'calendar_days', 'fullscreen_button', 'location_stale_minutes', 'style', 'glass'];   // energy.* : see the energy page
+  'desktop_layout', 'start', 'night', 'page_dots', 'guest', 'calendar_days', 'fullscreen_button', 'location_stale_minutes', 'style', 'glass',
+  'weather_location'];   // energy.* : see the energy page
 
 // What a room page / room row shows, in this order
 const ROOM_GROUPS = [
@@ -2299,6 +2300,13 @@ const TILE_CSS = `
    column, out of sight */
 .t.fc { align-items:stretch; justify-content:flex-start; text-align:left; padding:5.5% 7% 3%; cursor:default; }
 .fc .up { line-height:1.3; }
+/* where the phone is (weather_location: phone): Apple's location arrow by the place; Open-Meteo's credit under the days */
+.fc.here .up { display:flex; align-items:center; gap:.3em; min-width:0; }
+.fc.here .up .ic { flex:none; --mdc-icon-size:1.1em; color:inherit; }
+.fc-pl { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.fc-src { flex:none; align-self:flex-start; margin-top:.45em; padding:2px 0; font-size:11px; font-weight:500; line-height:1.3;
+  color:var(--hv-fg2); text-decoration:none; }
+.fc-src:hover, .fc-src:focus-visible { text-decoration:underline; }
 .fc-now { display:flex; align-items:center; gap:.25em; margin:.1em 0 .2em; font-size:clamp(26px, 11cqi, 52px); line-height:1.1; min-width:0; }
 .fc-t { font-weight:300; letter-spacing:-.04em; }
 .fc-now .ic { --mdc-icon-size:.8em; color:inherit; }
@@ -2975,6 +2983,229 @@ function weatherFoot(g, full = true) {
 /** cqi for a centred footer: as before (cap) while the line fits, smaller when it has more to say */
 const wxFit = (em, room, cap) => Math.floor(Math.min(cap, room / Math.max(em, 1)) * 100) / 100;
 
+// ---- the weather where the phone is (weather_location: phone) ---------------------------------------
+// Away from home, a phone's Home shows the weather where its user is: the place from their person's GPS
+// tracker (the Companion app's), else from this browser when it already shares its location (HomeView
+// never asks); the weather from Open-Meteo (no key; the place rounded to 2 decimals, ~1 km). Near home, or
+// when anything is unknown, too old, too rough or fails: Home Assistant's weather entity, as before.
+const WX_HERE_TTL = 15 * 60e3;     // a place's forecast is kept this long (memory, and this tab's sessionStorage)
+const WX_HERE_FRESH = 30 * 60e3;   // a location older than this isn't where the phone is now
+const WX_HERE_ACC = 2000;          // m: a rougher fix (a cell tower's) isn't used
+const WX_HERE_HOME_KM = 10;        // this close to home (or zone.home's radius, if larger): home's weather entity
+const WX_HERE_NEAR_KM = 5;         // a forecast fetched this close by serves (driving: a fetch per ~5 km, not per 1 km)
+const WX_HERE_TIMEOUT = 3000;      // ms for Open-Meteo or the browser's location; then home's weather
+const OPEN_METEO = 'https://api.open-meteo.com/v1/forecast';
+const OPEN_METEO_SITE = 'https://open-meteo.com/';
+// WMO weather codes (Open-Meteo's weather_code) → Home Assistant's conditions, as HA's own Open-Meteo
+// integration maps them; a clear sky at night is clear-night (the current weather)
+const WMO_COND = { 0: 'sunny', 1: 'sunny', 2: 'partlycloudy', 3: 'cloudy', 45: 'fog', 48: 'fog', 51: 'rainy', 53: 'rainy', 55: 'rainy',
+  56: 'rainy', 57: 'rainy', 61: 'rainy', 63: 'rainy', 65: 'pouring', 66: 'rainy', 67: 'pouring', 71: 'snowy', 73: 'snowy', 75: 'snowy',
+  77: 'snowy', 80: 'rainy', 81: 'rainy', 82: 'pouring', 85: 'snowy', 86: 'snowy', 95: 'lightning', 96: 'lightning', 99: 'lightning' };
+function wmoCondition(code, day = true) {
+  const n = num(code), c = n === null ? null : WMO_COND[Math.round(n)] ?? null;
+  return c === 'sunny' && !day ? 'clear-night' : c;
+}
+/** km between two points (haversine) */
+function kmBetween(a1, o1, a2, o2) {
+  const r = Math.PI / 180, dA = (a2 - a1) * r, dO = (o2 - o1) * r;
+  const x = Math.sin(dA / 2) ** 2 + Math.cos(a1 * r) * Math.cos(a2 * r) * Math.sin(dO / 2) ** 2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(x)));
+}
+const isLat = (v) => v !== null && v >= -90 && v <= 90, isLon = (v) => v !== null && v >= -180 && v <= 180;
+/** A tracker's (or a person's) location, if it's one to use now: { lat, lon, acc, at, state } or null */
+function gpsFix(st, now = Date.now()) {
+  if (!st) return null;
+  const a = st.attributes || {}, lat = num(a.latitude), lon = num(a.longitude), acc = num(a.gps_accuracy);
+  const at = Date.parse(st.last_updated || '');
+  if (!isLat(lat) || !isLon(lon) || !Number.isFinite(at) || now - at > WX_HERE_FRESH) return null;
+  if (acc !== null && acc > WX_HERE_ACC) return null;   // none given (rare for GPS): taken as it is
+  return { lat, lon, acc, at, state: st.state };
+}
+/** Home: HA's location (Settings → System → General), else zone.home's; km = how far "home" reaches */
+function homeSpot(h) {
+  const z = h.states?.['zone.home']?.attributes || {};
+  const lat = num(h.config?.latitude) ?? num(z.latitude), lon = num(h.config?.longitude) ?? num(z.longitude);
+  return isLat(lat) && isLon(lon) ? { lat, lon, km: Math.max(WX_HERE_HOME_KM, (num(z.radius) || 0) / 1000) } : null;
+}
+/** The logged-in user's person entity (its user_id), or null */
+const myPerson = (h) => (h?.user?.id && Object.keys(h.states || {}).find((id) => id.startsWith('person.') && h.states[id].attributes?.user_id === h.user.id)) || null;
+/** A person's trackers: the one HA uses now (source) first, then the rest */
+function personTrackers(h, person) {
+  const a = (person && h.states[person]?.attributes) || {};
+  return [a.source, ...asList(a.device_trackers)].filter((x, i, l) => typeof x === 'string' && x.startsWith('device_tracker.') && l.indexOf(x) === i);
+}
+// may a tile start a request now: it's on screen (IntersectionObserver) and the page isn't hidden
+const mayFetch = (tile) => tile?.visible !== false && globalThis.document?.visibilityState !== 'hidden';
+/** This browser's location, only when the browser says it already may share it: HomeView never asks */
+function browserFix(tile, now = Date.now()) {
+  const nav = globalThis.navigator;
+  if (!nav?.geolocation || !nav.permissions?.query) return null;
+  const v = !mayFetch(tile) ? cache.get('geo:here')?.value : cached('geo:here', WX_HERE_TTL, async () => {
+    const p = await nav.permissions.query({ name: 'geolocation' });
+    if (p?.state !== 'granted') return null;
+    return new Promise((ok) => {
+      setTimeout(() => ok(null), WX_HERE_TIMEOUT + 1000);   // a WebView that never answers (its own timeout ignored)
+      nav.geolocation.getCurrentPosition(
+        (pos) => ok({ lat: pos.coords.latitude, lon: pos.coords.longitude, acc: pos.coords.accuracy, at: pos.timestamp || Date.now() }),
+        () => ok(null), { enableHighAccuracy: false, maximumAge: WX_HERE_TTL, timeout: WX_HERE_TIMEOUT });
+    });
+  }, tile?.refresher);
+  const lat = num(v?.lat), lon = num(v?.lon);
+  if (!isLat(lat) || !isLon(lon) || !(now - v.at <= WX_HERE_FRESH) || (num(v.acc) ?? 0) > WX_HERE_ACC) return null;
+  return { lat, lon, acc: num(v.acc), at: v.at, state: null, browser: true };
+}
+/**
+ * Where this phone's user is: their person's trackers' freshest usable fix (the person's own when no
+ * tracker has one), else this browser's. { here: false }: at or near home, or nothing usable — home's
+ * weather; { here: true, lat, lon, at, id?, state? }: away.
+ */
+function hereFix(h, person, tile, now = Date.now()) {
+  let best = null;
+  for (const id of personTrackers(h, person)) {
+    const f = gpsFix(h.states[id], now);
+    if (f && (!best || f.at > best.at)) best = { ...f, id };
+  }
+  if (!best && person) { const f = gpsFix(h.states[person], now); if (f) best = { ...f, id: h.states[person].attributes?.source }; }
+  if (!best) best = browserFix(tile, now);
+  if (!best || best.state === 'home') return { here: false };
+  const home = homeSpot(h);
+  if (!home || kmBetween(home.lat, home.lon, best.lat, best.lon) <= home.km) return { here: false };
+  return { here: true, ...best };
+}
+// a tracker's device's geocoded-location sensor (the Companion app's), looked up once per entity registry
+const _geoOf = new WeakMap();
+function geocodedOf(h, tracker) {
+  const reg = h.entities;
+  if (!reg || typeof tracker !== 'string') return null;
+  let m = _geoOf.get(reg);
+  if (!m) { m = new Map(); _geoOf.set(reg, m); }
+  if (!m.has(tracker)) {
+    const dev = reg[tracker]?.device_id;
+    m.set(tracker, (dev && Object.keys(reg).find((id) => id.startsWith('sensor.') && id.includes('geocoded_location') && reg[id]?.device_id === dev)) || null);
+  }
+  return m.get(tracker);
+}
+/**
+ * The name of where the phone is: the town from its geocoded-location sensor when that's about the same
+ * place (iOS and Android name its attributes differently), else the zone its tracker is in, else "Current
+ * location". Open-Meteo has no place names, and no one else is asked.
+ */
+function herePlace(h, fix) {
+  const g = fix.id ? h.states[geocodedOf(h, fix.id)] : null;
+  if (g && !UNAVAILABLE.includes(g.state)) {
+    const a = g.attributes || {};
+    const loc = Array.isArray(a.Location) ? a.Location : Array.isArray(a.location) ? a.location : [a.latitude, a.longitude];
+    const la = num(loc[0]), lo = num(loc[1]);
+    const same = isLat(la) && isLon(lo) ? kmBetween(la, lo, fix.lat, fix.lon) <= WX_HERE_NEAR_KM
+      : Math.abs(Date.parse(g.last_updated || '') - fix.at) <= WX_HERE_FRESH;
+    const name = same && ['Locality', 'locality', 'Sub Administrative Area', 'sub_admin_area', 'Administrative Area', 'admin_area']
+      .map((k) => a[k]).find((v) => typeof v === 'string' && v.trim() && v.trim() !== 'N/A');
+    if (name) return name.trim();
+  }
+  if (fix.state && !['home', 'not_home', ...UNAVAILABLE].includes(fix.state)) return fix.state;   // a zone's name
+  return 'Current location';
+}
+/**
+ * Open-Meteo's answer as a weather entity and its daily forecast — the shapes every weather tile reads —
+ * with the place's time zone: { st, fc, zone, at }, or null when there's no forecast in it.
+ */
+function openMeteoWeather(j, fahrenheit, at = Date.now()) {
+  const c = j?.current, d = j?.daily;
+  if (!c || num(c.temperature_2m) === null) return null;
+  const col = (k) => (Array.isArray(d?.[k]) ? d[k] : []);
+  const hum = num(c.relative_humidity_2m);
+  const st = { entity_id: 'weather.open_meteo_here', state: wmoCondition(c.weather_code, c.is_day !== 0) || 'unknown',
+    attributes: { temperature: num(c.temperature_2m), apparent_temperature: num(c.apparent_temperature), humidity: hum,
+      temperature_unit: fahrenheit ? '°F' : '°C', attribution: 'Weather data by Open-Meteo.com' }, last_updated: new Date(at).toISOString() };
+  const fc = col('time').map((t, i) => ({ datetime: String(t), temperature: num(col('temperature_2m_max')[i]), templow: num(col('temperature_2m_min')[i]),
+    precipitation_probability: num(col('precipitation_probability_max')[i]), condition: wmoCondition(col('weather_code')[i]) }))
+    .filter((x) => /^\d{4}-\d\d-\d\d$/.test(x.datetime));
+  return { st, fc, zone: typeof j.timezone === 'string' && j.timezone ? j.timezone : null, at };
+}
+/** Open-Meteo's forecast for a place: its coordinates rounded to 2 decimals; no key, no cookies, no referrer */
+async function fetchOpenMeteo(lat, lon, fahrenheit) {
+  const q = `latitude=${lat.toFixed(2)}&longitude=${lon.toFixed(2)}`
+    + '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day'
+    + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'
+    + `&timezone=auto&forecast_days=7${fahrenheit ? '&temperature_unit=fahrenheit' : ''}`;
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const t = setTimeout(() => ctl?.abort(), WX_HERE_TIMEOUT);
+  try {
+    const r = await fetch(`${OPEN_METEO}?${q}`, { signal: ctl?.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
+    if (!r.ok) throw new Error(`Open-Meteo answered ${r.status}`);
+    const w = openMeteoWeather(await r.json(), fahrenheit);
+    if (!w) throw new Error('Open-Meteo: no forecast in the answer');
+    return w;
+  } finally { clearTimeout(t); }
+}
+// this tab's forecasts outlive a reload (sessionStorage, while younger than the TTL), read in once per load
+const WX_HERE_SS = 'homeview-wx-here';
+let _hereSeeded = false;
+function seedHere(now = Date.now(), again = false) {
+  if (_hereSeeded && !again) return;
+  _hereSeeded = true;
+  try {
+    const all = JSON.parse(sessionStorage.getItem(WX_HERE_SS) || '{}');
+    for (const [k, w] of Object.entries(all)) {
+      if (k.startsWith('om:') && w && now - w.at < WX_HERE_TTL && !cache.has(k)) cache.set(k, { value: w, ts: w.at, pending: null, listeners: new Set(), used: now });
+    }
+  } catch (e) { /* private mode, or not JSON */ }
+}
+function keepHere(key, w, now = Date.now()) {
+  try {
+    const all = JSON.parse(sessionStorage.getItem(WX_HERE_SS) || '{}');
+    for (const k of Object.keys(all)) if (!(now - all[k]?.at < WX_HERE_TTL)) delete all[k];
+    all[key] = w;
+    sessionStorage.setItem(WX_HERE_SS, JSON.stringify(all));
+  } catch (e) { /* full, or private mode */ }
+}
+/**
+ * The weather where the phone is (fix): one fetched within WX_HERE_NEAR_KM in the last WX_HERE_TTL, else
+ * Open-Meteo's for this place (in the background, only while the tile is on screen). An answer serves up
+ * to an hour while a new one can't be had. null (loading, failed, nothing): the tile shows home's weather.
+ */
+function hereWeather(h, fix, tile, now = Date.now()) {
+  seedHere(now);
+  const f = /F/i.test(String(h.config?.unit_system?.temperature || ''));
+  const u = f ? 'F' : 'C';
+  let near = null;
+  for (const [k, c] of cache) {
+    if (!k.startsWith(`om:${u}:`) || !c.value) continue;
+    const [la, lo] = k.slice(5).split(',').map(Number);
+    if (kmBetween(la, lo, fix.lat, fix.lon) <= WX_HERE_NEAR_KM && (!near || c.value.at > near.at)) near = c.value;
+  }
+  const usable = (w) => (w && now - w.at < WX_HERE_TTL * 4 ? w : null);
+  if (near && now - near.at < WX_HERE_TTL) return near;
+  if (!mayFetch(tile)) return usable(near);
+  const key = `om:${u}:${fix.lat.toFixed(2)},${fix.lon.toFixed(2)}`;
+  const v = cached(key, WX_HERE_TTL, () => fetchOpenMeteo(fix.lat, fix.lon, f).then((w) => { keepHere(key, w); return w; }), tile?.refresher);
+  return usable(v) || usable(near);
+}
+// hass with the place's time zone as the one days are counted in (Today, the weekdays), for its forecast
+let _hzMemo = null;
+function hassInZone(h, zone) {
+  if (!zone) return h;
+  if (_hzMemo?.h !== h || _hzMemo.zone !== zone) {
+    _hzMemo = { h, zone, hz: { ...h, locale: { ...(h.locale || {}), time_zone: 'server' }, config: { ...(h.config || {}), time_zone: zone } } };
+  }
+  return _hzMemo.hz;
+}
+/** What a forecast tile with weather_location: phone redraws on: its person's and trackers' updates, the browser's
+ *  location, and every 5 minutes (a fix ages out; a forecast is due again) */
+const hereKey = (h, s) => `${[s.person, ...personTrackers(h, s.person)].map((id) => h.states[id]?.last_updated).join(',')}|${tileCacheTag('geo:here')}|${Math.floor(Date.now() / 300e3)}`;
+/**
+ * A forecast tile's weather: with spec.here (a phone's Home, weather_location: phone) away from home, the
+ * place's from Open-Meteo, its name and its time zone; else Home Assistant's entity. { st, fc, place, h, here }
+ */
+function forecastSource(h, s, tile) {
+  if (s.here) {
+    const fix = hereFix(h, s.person, tile);
+    const w = fix.here ? hereWeather(h, fix, tile) : null;
+    if (w) return { st: w.st, fc: w.fc, place: herePlace(h, fix), h: hassInZone(h, w.zone), here: true };
+  }
+  return { st: h.states[s.entity], fc: getForecast(h, s.entity, tile.refresher) || [], place: h.config.location_name || '', h, here: false };
+}
+
 // ---- weather (big) -----------------------------------------------------------------------
 R.weather = {
   tick: 30e3,
@@ -3022,13 +3253,15 @@ function tileCacheTag(key) { const c = cache.get(key); return c ? c.ts : 0; }
 /** A temperature's colour on the forecast's range bars, as Apple Weather's: blue cold → green → yellow → red hot */
 const tempHue = (t, celsius) => Math.round(clamp(220 - ((celsius ? t * 9 / 5 + 32 : t) - 20) * 2.75, 0, 220));
 R.forecast = {
-  // the day (Today moves at midnight) and the forecast's refresh
-  key: (h, s) => `${h.states[s.entity]?.last_updated}|${tileCacheTag(`fc:${s.entity}`)}|${s.bare ? '' : dayKey(new Date(), h)}`,
-  html(h, s, tile) {
-    const st = h.states[s.entity];
-    const fc = (getForecast(h, s.entity, tile.refresher) || []).slice(0, s.days || 5);
+  // the day (Today moves at midnight) and the forecast's refresh; where the phone is (spec.here)
+  key: (h, s) => `${h.states[s.entity]?.last_updated}|${tileCacheTag(`fc:${s.entity}`)}|${s.bare ? '' : dayKey(new Date(), h)}${s.here ? `|${hereKey(h, s)}` : ''}`,
+  html(hass, s, tile) {
+    // Home Assistant's weather entity, or (spec.here, away from home) the place's: then h counts the days
+    // in the place's time zone, so Today and the weekdays are the ones where the phone is
+    const src = forecastSource(hass, s, tile), h = src.h, st = src.st;
+    const fc = src.fc.slice(0, s.days || 5);
     const [cond, icon] = WEATHER[st?.state] || ['', 'mdi:weather-partly-cloudy'];
-    const loc = h.config.location_name || '';
+    const loc = src.place;
     const g = weatherGlance(h, st, fc);
     if (s.bare) {   // the Widgets board: a hand-made HomeView's proportions
       // centred in its area, like the date beside it; the ° hangs outside the centring so the
@@ -3068,13 +3301,16 @@ R.forecast = {
     }).join('');
     const foot = weatherFoot(g);
     const auto = s.phone || (s.size || [])[1] === 'auto' || (s.phoneSpan || [])[1] === 'auto';
-    return `<div class="t fc${auto ? ' auto' : ''}">
-      <div class="up">${esc(loc)}</div>
+    // where the phone is: a location arrow by the place's name, and Open-Meteo's credit (its licence asks
+    // for a link next to its data; tapping it opens their site, not the tile's dialog)
+    return `<div class="t fc${auto ? ' auto' : ''}${src.here ? ' here' : ''}">
+      <div class="up">${src.here ? `<span class="ic"><i data-i="mdi:near-me"></i></span><span class="fc-pl">${esc(loc)}</span>` : esc(loc)}</div>
       <div class="fc-now"><span class="fc-t">${fmt(st?.attributes?.temperature, 0)}°</span><span class="ic"><i data-i="${icon}"></i></span><span class="fc-c">${esc(cond)}</span></div>
       ${foot.html ? `<div class="wxf l" style="font-size:clamp(11.5px,${wxFit(foot.em, 84, 4.6)}cqi,16px)">${foot.html}</div>` : ''}
-      ${rows ? `<div class="fc-rows">${rows}</div>` : ''}</div>`;
+      ${rows ? `<div class="fc-rows">${rows}</div>` : ''}${src.here ? `<a class="fc-src" data-src href="${OPEN_METEO_SITE}" target="_blank" rel="noopener noreferrer">Weather data by Open-Meteo.com</a>` : ''}</div>`;
   },
-  action: (h, s, tile) => moreInfo(tile, s.entity),
+  // tap: Home Assistant's weather dialog (home's, also while the tile shows where the phone is)
+  action: (h, s, tile, kind, ev) => (ev?.target?.closest?.('[data-src]') ? undefined : moreInfo(tile, s.entity)),
 };
 
 // ---- Tonight (the Widgets board at night, instead of Up next) --------------------------------------
@@ -4613,7 +4849,12 @@ class HomeViewTile extends HTMLElement {
       }, tick);
     }
     if ('IntersectionObserver' in window && !this._io) {
-      this._io = new IntersectionObserver((es) => { this.visible = es[0].isIntersecting; });
+      this._io = new IntersectionObserver((es) => {
+        const was = this.visible;
+        this.visible = es[0].isIntersecting;
+        // a tile that asks the internet only while it's seen (weather_location: phone) catches up when it comes into view
+        if (this.visible && !was && this._spec?.here) this.refresh();
+      });
       this._io.observe(this);
     }
   }
@@ -7118,14 +7359,16 @@ class HomeViewPage extends HTMLElement {
     }
     // Home on a phone: the controls first — favourites and Lights, then the scenes (two to a row),
     // then the weather with the next days (a forecast tile: now, the weather line, today + 4 days),
-    // camera, next event and air (they used to fill the first screen)
+    // camera, next event and air (they used to fill the first screen). weather_location: phone — away
+    // from home, that forecast is the one where the phone's user is (R.forecast, forecastSource)
     const mi = this._config.page === 'home' ? page.sections.findIndex((x) => x.main) : -1;
     if (mi >= 0) {
       const main = page.sections[mi];
       const GLANCE = ['weather', 'camera', 'next_event', 'air'];
       const controls = main.tiles.filter((t) => !GLANCE.includes(t.kind));
+      const here = cfg.weather_location === 'phone' ? { here: true, person: myPerson(h) } : {};
       const glance = GLANCE.flatMap((k) => main.tiles.filter((t) => t.kind === k))
-        .map((t) => (t.kind === 'weather' ? { ...t, kind: 'forecast', days: 5, phoneSpan: [2, 'auto'] } : t));
+        .map((t) => (t.kind === 'weather' ? { ...t, kind: 'forecast', days: 5, phoneSpan: [2, 'auto'], ...here } : t));
       const si = page.sections.findIndex((x) => x.scenes);
       const scenes = si >= 0 ? { ...page.sections[si], layout: undefined, tiles: page.sections[si].tiles.map((t) => ({ ...t, row: true })) } : null;
       const out = [];
@@ -8379,6 +8622,7 @@ const EDITOR_LABELS = {
   people: ['People', 'Empty = everyone with a phone / tracker.'],
   calendars: ['Calendars', 'Empty = all calendars.'],
   weather: ['Weather', 'Empty = the first weather entity.'],
+  weather_location: ['Weather on phones', 'Where the phone is: away from home, Home on a phone shows the weather where its user is (from their Companion app\'s location, sent to Open-Meteo rounded to about 1 km). Home: always this weather entity.'],
   cameras: ['Cameras', 'Empty = all cameras.'],
   people_chips: ['People avatars under the Home title'],
   avatars: ['Avatars for people without a picture', 'A picture set on the person in Home Assistant is always used first. Man / woman per person: YAML (avatars: { person.alex: man }).'],
@@ -8402,7 +8646,7 @@ const PILL_NAMES = { alarm: 'Alarm', climate: 'Climate', lights: 'Lights on', lo
   safety: 'Leaks, smoke & gas', batteries: 'Batteries', media: 'Now playing', warnings: 'Warnings (warnings:)' };
 
 // What HomeView does when an option is not set: shown in the editor, left out when saving
-const EDITOR_DEFAULTS = { theme: 'auto', style: 'glass', pages: DEFAULT_PAGES, swipe: true, edit_button: true, update_notice: true, kiosk: true, kiosk_chip: true, avatars: 'samples', people_chips: true, battery_low: 20,
+const EDITOR_DEFAULTS = { theme: 'auto', style: 'glass', weather_location: 'home', pages: DEFAULT_PAGES, swipe: true, edit_button: true, update_notice: true, kiosk: true, kiosk_chip: true, avatars: 'samples', people_chips: true, battery_low: 20,
   home: { rooms: false, scenes: true, max_scenes: 8 } };
 
 /**
@@ -8527,6 +8771,7 @@ function editorSchema(hass) {
         { value: 'samples', label: 'Anime avatars (DiceBear)' }, { value: 'initials', label: 'Initials' }] } } },
       { name: 'calendars', selector: { entity: { multiple: true, filter: { domain: 'calendar' } } } },
       { name: 'weather', selector: { entity: { filter: { domain: 'weather' } } } },
+      { name: 'weather_location', selector: { select: { mode: 'dropdown', options: [{ value: 'home', label: 'Home' }, { value: 'phone', label: 'Where the phone is' }] } } },
       { name: 'cameras', selector: { entity: { multiple: true, filter: { domain: 'camera' } } } },
     ] },
     { type: 'expandable', name: '', flatten: true, title: 'Rooms', icon: 'mdi:sofa-outline', schema: [

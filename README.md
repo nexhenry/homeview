@@ -59,7 +59,9 @@ share one row. Nothing on Home scrolls sideways, so a sideways swipe anywhere th
 **Home on a phone puts the
 controls first** — favourites and Lights, then the scenes two to a row, then the weather with today and
 the next four days, camera, next event and air quality — and **phones open on Home** (tablets on the first
-page, Widgets); `start:` changes that.
+page, Widgets); `start:` changes that. With `weather_location: phone`, that forecast is the weather **where
+you are** when you're away from home (from the Companion app's location, via Open-Meteo), marked with a
+location arrow and the place's name.
 Favourites: `phone_favorites: [light.kitchen, …]` or per person
 `{ alex: [...], zoe: [...] }` (default: the main rooms' lights, then the locks).
 
@@ -203,7 +205,10 @@ brand. A page with nothing to show is simply left out.
 **Internet:** until you add your own, the slideshow shows sample photos from
 [picsum.photos](https://picsum.photos), and people without a picture get avatars from
 [DiceBear](https://www.dicebear.com). `widgets: { slideshow: false }` and `avatars: initials`
-turn those requests off. Nothing else leaves your network.
+turn those requests off. Only if you set `weather_location: phone`, a phone away from home asks
+[Open-Meteo](https://open-meteo.com) for the weather there: the request carries the phone's location rounded to
+about 1 km (and, as any web request from a browser, your Home Assistant's address as its origin; no cookies, no
+token). Nothing else leaves your network.
 
 ## Install
 
@@ -342,6 +347,9 @@ Ideas and pull requests are welcome too — see [CONTRIBUTING.md](CONTRIBUTING.m
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), via [DiceBear](https://www.dicebear.com).
 - Sample photos: [Unsplash](https://unsplash.com) photographers, served by
   [Lorem Picsum](https://picsum.photos).
+- Weather away from home (`weather_location: phone`): [Open-Meteo.com](https://open-meteo.com), licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); HomeView shows its weather codes as Home
+  Assistant's conditions.
 - Icons: [Material Design Icons](https://pictogrammers.com/library/mdi/), as shipped with
   Home Assistant.
 
