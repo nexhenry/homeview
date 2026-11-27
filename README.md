@@ -301,6 +301,25 @@ why — put it in an issue.
 HomeView generates the pages each time the dashboard opens, so it follows your home as it
 changes: a new light in the kitchen appears on the Kitchen page by itself.
 
+## Weather where you are (optional)
+
+Off by default. Turn it on if you'd like a phone that's away from home to show the weather **where it is**
+instead of your home's:
+
+```yaml
+strategy:
+  type: custom:homeview
+  weather_location: phone   # default: home
+```
+
+- **What changes:** only Home's weather on a phone, and only when the phone is more than about 10 km from home
+  with a recent location from the Companion app. It's marked with a location arrow and the place's name; at
+  home, on tablets and on Widgets you see your `weather` entity as always.
+- **What's shared:** the phone asks [Open-Meteo](https://open-meteo.com) (free, no account) for that place, sending
+  its location rounded to about 1 km. Open-Meteo keeps server logs for up to 90 days, and like any cross-site
+  request the browser sends your Home Assistant address as `Origin`. With the default `home`, HomeView sends
+  nothing.
+
 ## Options at a glance
 
 HomeView works with no options at all. The ones people change first (all of them, with defaults and
@@ -313,6 +332,7 @@ with every option: [`examples/full.yaml`](examples/full.yaml)):
 | `style` | `glass` (default since 0.10) or `classic`, or an entity that switches it ([Look](docs/configuration.md#look-glass-or-classic)) |
 | `theme` | `auto` (follow Home Assistant), `light` or `dark` |
 | `night` | The night face for a wall tablet in a dark room ([Night](docs/configuration.md#night)) |
+| `weather_location` | `home` (default) or `phone`: on a phone away from home, show the weather where you are ([details](#weather-where-you-are-optional)) |
 | `kiosk` | Full screen: HA's header and sidebar hidden ([Full screen](docs/configuration.md#full-screen-kiosk-mode)) |
 | `customize` | Per entity: name, icon, size, tap / hold, confirm, hidden |
 | `exclude_entities` | Leave entities out (ids, globs, labels, integrations) |
