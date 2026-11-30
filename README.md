@@ -340,7 +340,7 @@ with every option: [`examples/full.yaml`](examples/full.yaml)):
 | `energy` | The Energy page and the power-outage list ([Power outages](docs/configuration.md#power-outages)) |
 | `custom_pages` | Your own pages and tiles ([Your own tiles, cards and pages](docs/configuration.md#your-own-tiles-cards-and-pages)) |
 | `guest` | The guest view on a shared screen ([Guest view](docs/configuration.md#guest-view)) |
-| `screensaver` | The clock after a while, or a page to open (`widgets`) |
+| `screensaver` | The clock after a while, a page to open (`widgets`), or pages in turn ([Screensaver](docs/configuration.md#screensaver-and-cycling-pages)) |
 
 Change them on the dashboard itself (double-tap the title: [Make it yours](docs/configuration.md#make-it-yours)),
 in the settings editor, or in YAML.

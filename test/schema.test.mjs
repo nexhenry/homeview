@@ -99,6 +99,7 @@ const SCANS = [
   { path: 'energy.grid_status', text: region(/^function gridState\(/m, /^}/m), re: /\bspec\??\.([a-z_]+)/g },
   { path: 'energy.windows[]', text: region(/^R\.energy_window = \{/m, /const spans = /), re: /\bw\??\.([a-z_]+)|\bx\??\.([a-z_]+)/g },
   { path: 'screensaver', text: region(/const obj = opt && typeof opt === 'object'/, /enabled = on;/), re: /\bobj\??\.([a-z_]+)/g },
+  { path: 'screensaver', text: region(/^function screensaverPages\(/m, /^}/m), re: /\bobj\??\.([a-z_]+)/g },
   { path: 'start', text: region(/^function startPage\(/m, /^}/m), re: /\bo\??\.([a-z_]+)/g },
   { path: 'night', text: region(/^function isNight\(/m, /^}/m), re: /\bn\??\.([a-z_]+)/g },
   { path: 'font', text: region(/^function fontStack\(/m, /^}/m), re: /\bd\??\.([a-z_]+)/g },

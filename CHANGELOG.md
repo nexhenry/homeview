@@ -33,6 +33,14 @@
   [Open-Meteo](https://open-meteo.com) (free, no key; credited on the tile) — only while it's away and the tile
   is on screen, at most once per 15 minutes and 5 km — and Open-Meteo keeps server logs for up to 90 days. Also
   in the settings editor: *Weather on phones*.
+- **Pages in turn when no one's using the screen:** `screensaver: { cycle: [widgets, cameras, energy], every: 30 }`
+  (or simply `screensaver: [widgets, cameras, energy]`) shows those pages one after another after 2 minutes
+  without a touch, 30 seconds each, then from the first again. A touch, a key or the mouse stops it on the page
+  it's on. It holds while a pop-up, Home Assistant's dialog or a full-screen camera is open or the screen is
+  off, skips pages a screen doesn't have (another login's, or hidden for guests), and at night (`night:`)
+  stays on the first page. On touch tablets, like the screensaver; for a TV or a computer, name its login in
+  `screens:`. `screensaver: { page }` now also works from a pop-up or a room's page, and waits while one of
+  Home Assistant 2026.11's new dialogs is open. Admins see a note for a page name that isn't a page. (#1)
 - **Widgets:** the page dots no longer sit over the last row's tiles (a phone's Up next or weather, a
   portrait tablet's weather without an agenda): the board keeps their row free.
 - **Your time zone and clock, as Home Assistant shows them:** dates, *Today*, weekdays, the clocks, the

@@ -975,12 +975,47 @@ function restoreScroll() {
  * screensaver: widgets | { page: widgets, idle, pages }: after the idle time, open that page instead (no
  * overlay: its tiles and pills work at once). Not while a sheet or HA's dialog is open, in edit mode or
  * with something else full screen (a camera, a video): then the wait starts again. Already there: nothing.
+ * screensaver: [widgets, cameras, energy] | { cycle: [...], every: 30, idle }: after the idle time, those
+ * pages in turn, `every` seconds each (at least 10), then from the first again — a wall display's cycle
+ * view (#1; cycle wins over page). Pages this screen doesn't have (another login's, the guest view's, a
+ * typo) are skipped: the page bar's pages and pop-up pages can be shown. Any touch, key, wheel or pointer
+ * stops it on the page it's on, and so does anything else changing the page (a link, an automation); the
+ * idle wait starts again. While a sheet, HA's dialog or something full screen is open, or the screen is
+ * hidden, it holds (that page gets its full time again after). At night (night:) it opens the first page
+ * and stays there: no bright page changes in a dark room. A step is the page change HomeView's swipe
+ * makes, with the address replaced (no history entries); between steps only the screensaver's 2 s check.
+ * screens: [logins]: only these logins (a person entity or a login's name), on any kind of screen — a TV
+ * or a computer too; without it, touch tablets (the clock with true: every screen).
  */
+/** The pages screensaver: opens — cycle: (or a list for screensaver:), else page: (or a page name for
+ *  screensaver:); [] = the clock. Old page names work as in pages: (family → living). */
+function screensaverPages(opt) {
+  if (Array.isArray(opt)) opt = { cycle: opt };
+  const obj = isObj(opt) ? opt : {};
+  const list = asList(obj.cycle).filter((p) => typeof p === 'string' && p);
+  const one = typeof opt === 'string' && opt !== 'auto' ? opt : typeof obj.page === 'string' && obj.page ? obj.page : null;
+  return (list.length ? list : one ? [one] : []).map((p) => PAGE_ALIASES[p] || p);
+}
+/** The pages a HomeView page's card config says this viewer has: its swipe order, page bar and pop-up
+ *  pages (null: it doesn't say — a room's page, a subview). */
+function pagesOfConf(c) {
+  if (!c || !(c.nav || c.popups || asList(c.order).length)) return null;
+  return new Set([...asList(c.order), ...asList(c.nav).map((v) => v?.path), ...asList(c.popups)].filter(Boolean));
+}
+/** The screensaver's pages that aren't pages of this dashboard for this viewer (an admin's note). */
+function screensaverMissing(cfg, conf) {
+  const ids = pagesOfConf(conf);
+  return ids ? [...new Set(screensaverPages(cfg?.screensaver).filter((p) => !ids.has(p)))] : [];
+}
 const hvScreensaver = (() => {
   let enabled = false, idleMs = 120e3, color = '#4D7DB8', last = Date.now(), el = null, blockUntil = 0, timer = null, minute = null, night = false;
-  let target = null, cur = null;   // screensaver: { page }: the page to open, and the HomeView page on screen
+  let cur = null, opts = null;   // the HomeView page on screen, and its options
+  // the pages to open (one: page:, in turn: cycle:), each one's time, whether it may start on the page on
+  // screen (pages:), the pages this dashboard has here ({ dash, ids }, from the last page that said), and the
+  // cycle under way: { i: its page in seq, at: when shown (or held), loc: the address it left on screen }
+  let seq = [], everyMs = 30e3, startable = false, known = null, run = null;
   const now = () => Date.now();
-  const wake = () => { last = now(); };
+  const wake = () => { last = now(); run = null; };
   const clockSvg = () => {
     const d = new Date(), zp = zParts(d, hvHass);   // HA's zone
     const sec = zp.H % 12 * 3600 + zp.M * 60 + zp.S + d.getMilliseconds() / 1000;
@@ -1039,44 +1074,75 @@ const hvScreensaver = (() => {
     if (bound) return; bound = true;
     for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) window.addEventListener(ev, wake, { capture: true, passive: true });
     for (const ev of ['click', 'pointerup', 'touchend', 'mouseup']) window.addEventListener(ev, swallow, { capture: true });
-    document.addEventListener('visibilitychange', wake);
+    // the screen hidden and shown again (a kiosk's screen off and on): the idle wait starts again, but a
+    // cycle under way goes on — that page gets its full time first
+    document.addEventListener('visibilitychange', () => { if (run) run.at = now(); else wake(); });
   };
-  // HA's own dialog (more-info, a camera stream …) open over the dashboard
-  const haDialog = () => {
-    try {
-      const root = document.querySelector('home-assistant')?.shadowRoot;
-      return !!root && [...root.children].some((c) => /-dialog$/.test(c.localName) && (c.open || c.hasAttribute?.('open') || c.shadowRoot?.querySelector?.('[open]')));
-    } catch (e) { return false; }
-  };
-  const busy = () => !!(cur && (cur._interacting?.() || cur._editing)) || haDialog()
+  // a sheet or a drag, edit mode, HA's own dialog (more-info, a camera stream …; HA 2026.11 also names
+  // them ha-dialog-*: haDialogOpen) or something else full screen (a camera, a video)
+  const busy = () => !!(cur && (cur._interacting?.() || cur._editing)) || haDialogOpen()
     || (!!document.fullscreenElement && document.fullscreenElement !== document.documentElement);
+  const hereId = () => cur?._config?.path || cur?._config?.page;
+  const dashNow = () => location.pathname.split('/')[1];
+  // a page this screen has now: one of its pages (the guest view's hidden ones left out)
+  const has = (p) => !!known && known.dash === dashNow() && known.ids.has(p)
+    && !(isGuest(hvHass || cur?._hass, opts) && guestHidden(p, opts));
+  // the next page (the first at the start, and always at night), skipping the ones this screen doesn't
+  // have; none: stop and wait again. Already on it: it stays (no page change)
+  const step = (t) => {
+    const from = night || !run ? 0 : run.i + 1;
+    let k = -1;
+    for (let j = 0; j < seq.length && k < 0; j++) if (has(seq[(from + j) % seq.length])) k = (from + j) % seq.length;
+    if (k < 0) { wake(); return; }
+    if (seq[k] !== hereId()) navigate(seq[k], true);
+    run = { i: k, at: t, loc: location.pathname };
+  };
   const tick = () => {
     if (!enabled || el || document.visibilityState !== 'visible') return;
-    if (now() - last < idleMs) return;
-    if (!target) { show(); return; }
-    // screensaver: { page }: open that page (unless already there, or something is open: wait again)
-    const here = cur?._config?.path || cur?._config?.page;
-    if (here !== target && !busy() && asList(cur?._config?.order).includes(target)) navigate(target, true);
-    wake();
+    const t = now();
+    if (run) {
+      if (location.pathname !== run.loc) { wake(); return; }   // something else changed the page: stop there
+      if (busy()) { run.at = t; return; }                        // hold; that page's time starts again after
+      if (t - run.at >= everyMs) step(t);
+      return;
+    }
+    if (t - last < idleMs) return;
+    if (!seq.length) { show(); return; }
+    // open the page (the first of a cycle) — not over a sheet or a dialog, nor from a page it may not
+    // start on (pages:): then the wait starts again
+    if (busy() || !startable) { wake(); return; }
+    step(t);
   };
   return {
-    _tick: tick, _idleFor: (ms) => { last = now() - ms; },   // tests
+    _tick: tick, _idleFor: (ms) => { last = now() - ms; }, _run: () => run && { ...run, page: seq[run.i] },   // tests
     /** page: the HomeView page on screen (null = none). */
     update(page) {
       const o = page?.isConnected ? page._config?.options || {} : null;
-      const opt = o ? (o.screensaver ?? 'auto') : false;
+      let opt = o ? (o.screensaver ?? 'auto') : false;
+      if (Array.isArray(opt)) opt = { cycle: opt };   // screensaver: [widgets, cameras]: the cycle's short form
       const pageId = page?._config?.path || page?._config?.page;
       const obj = opt && typeof opt === 'object' ? opt : {};
-      target = typeof opt === 'string' && opt !== 'auto' ? opt : typeof obj.page === 'string' && obj.page ? obj.page : null;
+      seq = screensaverPages(opt);   // obj.cycle, else obj.page (or the page named)
       cur = page?.isConnected ? page : null;
+      opts = o;
+      const ids = pagesOfConf(cur?._config);
+      if (ids) known = { dash: dashNow(), ids };   // a room's page or a subview doesn't say: the last page's
       const tablet = (navigator.maxTouchPoints || 0) > 0 && Math.min(screen.width, screen.height) >= 600;
-      const on = !!o && opt !== false && obj.enabled !== false && (opt === 'auto' || target ? tablet : true)   // a page to open: touch tablets only, as auto
-        && !page._editing && (obj.pages ? asList(obj.pages).includes(pageId) : pageId !== 'cameras');
+      // screens: these logins, any kind of screen; else a page to open, like auto: touch tablets only
+      const screenOk = obj.screens !== undefined ? onScreens(hvHass || page?._hass, obj.screens) : opt === 'auto' || seq.length ? tablet : true;
+      // it may start here (pages:, by default not on Cameras — unless Cameras is one of the pages it opens);
+      // a cycle under way goes on on any page
+      startable = obj.pages ? asList(obj.pages).includes(pageId) : pageId !== 'cameras' || seq.includes('cameras');
+      const on = !!o && opt !== false && obj.enabled !== false && screenOk && !page._editing && (startable || !!run);
       idleMs = Math.max(10, num(obj.idle) ?? 120) * 1000;
+      everyMs = Math.max(10, num(obj.every) ?? 30) * 1000;
       color = cssColor(obj.color, '#4D7DB8');   // a real colour only (it's drawn into the clock's SVG)
       const n = !!o && isNight(hvHass || page?._hass, o);
       if (n !== night) { night = n; if (el) el.innerHTML = clockSvg(); }
-      if (on && !enabled) wake();
+      if (on && !enabled && !run) wake();
+      // off here (edit mode, false, another screen): the cycle ends. No page for a moment (HA swapping one
+      // page for the next — the step's own page change) keeps it
+      if (!on && o) run = null;
       enabled = on;
       if (!on) hide();
       if (on) { bind(); if (!timer) timer = setInterval(tick, 2000); }
@@ -7245,6 +7311,9 @@ class HomeViewPage extends HTMLElement {
     if (h.user?.is_admin) {
       const unknown = Object.keys(cfg).filter((k) => !KNOWN_OPTIONS.includes(k));
       if (unknown.length) notes.push(`HomeView: unknown option${unknown.length > 1 ? 's' : ''} ${unknown.join(', ')} — check the spelling (README → Configuration). Only admins see this.`);
+      // screensaver: { page / cycle } naming a page this dashboard doesn't have (here, for this login)
+      const ss = screensaverMissing(cfg, this._configAll || this._config);
+      if (ss.length) notes.push(`HomeView: screensaver — ${ss.map((p) => `“${p}”`).join(', ')} ${ss.length > 1 ? 'aren\'t pages' : 'isn\'t a page'} of this dashboard here, so it's left out (it can open the page bar's pages and pop-up pages). Only admins see this.`);
     }
     for (const t of notes) { const n = document.createElement('div'); n.className = 'note'; n.textContent = t; frag.appendChild(n); }
     if (!page.board && !page.sections.some((x) => x.tiles.length) && !notes.length) {

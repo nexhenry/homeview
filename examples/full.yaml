@@ -390,9 +390,13 @@ strategy:
                                   # window height. Touch screens aren't changed
   screensaver: auto               # A big clock after 2 minutes without a touch: auto = touch tablets only,
                                   # true = every screen, false = never, or the keys below. Or a page to open
-                                  # instead of the clock (widgets, or page: below)
+                                  # instead of the clock (widgets, or page: below), or pages to show in turn
+                                  # ([widgets, cameras, energy], or cycle: below). See Screensaver and cycling
+                                  # pages
   # screensaver: { idle: 120, color: '#4D7DB8', pages: [home, living] }
   # screensaver: { page: widgets }   # Widgets after 2 minutes, instead of the clock
+  # these pages in turn, 30 seconds each
+  # screensaver: { cycle: [widgets, cameras, energy], every: 30 }
   night: input_boolean.night_mode   # The night face (see Night): an entity (night while it's on), auto (the
                                     # sun is down and it's 9 pm or later, until morning), or { from, to }
                                     # every day (default: false)

@@ -6,7 +6,7 @@ page as a card. Install and the first dashboard: the [README](../README.md).
 
 ## Contents
 
-[Full screen (kiosk mode)](#full-screen-kiosk-mode) · [Look: glass or classic](#look-glass-or-classic) · [Night](#night) · [Guest view](#guest-view) · [Make it yours](#make-it-yours) · [Your own tiles, cards and pages](#your-own-tiles-cards-and-pages) · [All options](#all-options) · [Power outages](#power-outages) · [Colours](#colours) · [Taps](#taps) · [Using a single page as a card](#using-a-single-page-as-a-card)
+[Full screen (kiosk mode)](#full-screen-kiosk-mode) · [Screensaver and cycling pages](#screensaver-and-cycling-pages) · [Look: glass or classic](#look-glass-or-classic) · [Night](#night) · [Guest view](#guest-view) · [Make it yours](#make-it-yours) · [Your own tiles, cards and pages](#your-own-tiles-cards-and-pages) · [All options](#all-options) · [Power outages](#power-outages) · [Colours](#colours) · [Taps](#taps) · [Using a single page as a card](#using-a-single-page-as-a-card)
 
 ## Full screen (kiosk mode)
 
@@ -34,6 +34,41 @@ Leave HomeView for another dashboard and the header and sidebar come back by the
 
 No other kiosk card is needed. (If you use [kiosk-mode](https://github.com/NemesisRE/kiosk-mode)
 already, set `kiosk: false` so the two don't fight.)
+
+## Screensaver and cycling pages
+
+After a while without a touch, a wall tablet shows a big clock (the default), opens one page, or shows
+several pages in turn:
+
+```yaml
+screensaver: auto                       # the clock after 2 minutes, on touch tablets (the default)
+screensaver: widgets                    # Widgets instead of the clock
+screensaver:                            # these pages in turn
+  cycle: [widgets, cameras, energy]     # in this order, then from the first again
+  idle: 120                             # seconds without a touch before it starts
+  every: 30                             # seconds on each page (at least 10)
+screensaver: [widgets, cameras, energy] # the same, with idle 120 and every 30
+```
+
+- **Stopping.** A touch, a key or the mouse stops it on the page it's on. There's no overlay to close: the
+  page works at once. The wait then starts again. Anything else that changes the page (a link, an
+  automation) stops it too.
+- **Holding.** While a pop-up, Home Assistant's dialog or a full-screen camera or video is open, or the screen
+  is off, it stays where it is; that page gets its full time once it's closed.
+- **Which pages.** The pages of the page bar and pop-up pages (`pages_config.<page>.popup`), by name:
+  `widgets`, `home`, `living`, `energy`, `cameras`, `member-alex`, a page of your own by its `path`. A page a
+  screen doesn't have (another login's, or one hidden while guests are here) is skipped there. A name that
+  isn't a page of the dashboard gets a note on the page that only admins see.
+- **At night** (`night:`) it opens the first page and stays there: no bright page changes in a dark room.
+- **Which screens.** Touch tablets (a touch screen at least 600 px on its shorter side), not phones or
+  computers. For a TV or a computer showing the dashboard, name its login:
+  `screens: [person.hall_display]` (a person entity or a login's name). Then it runs for those logins on any
+  kind of screen, and for no one else.
+- **Where it starts.** On every page but Cameras (unless Cameras is one of the pages it opens), or only on the
+  pages in `pages:`. Once it runs, it goes through all of its pages.
+
+Each step is the same page change as a swipe, with the address replaced: the browser's Back doesn't step
+back through the cycle.
 
 ## Look: glass or classic
 
@@ -601,11 +636,14 @@ key](../custom_pages/README.md#every-key).
 | `start.phone` | page | `home` | 0.9.0 | Phones (narrower than 600 px). |
 | `start.tablet` | page | the first page | 0.9.0 | Tablets and browsers. |
 | `desktop_layout` | `tablet`, `fill` | `tablet` | 0.9.0 | A desktop browser window (no touch screen, at least 1000 px wide) lays out like a landscape tablet even when it's taller than wide; `fill` = the whole window height. Touch screens aren't changed. |
-| `screensaver` | `auto`, boolean, object | `auto` | 0.8.5 | A big clock after 2 minutes without a touch: `auto` = touch tablets only, `true` = every screen, `false` = never, or the keys below. Or a page to open instead of the clock (`widgets`, or `page:` below). |
-| `screensaver.page` | page | — | 0.10.0 | Open this page after the idle time instead of showing the clock (touch tablets only): no overlay, its tiles and pills work at once. Not while a sheet, Home Assistant's dialog or a full-screen camera or video is open, or in edit mode (the wait starts again); already there: nothing. `screensaver: widgets` is the short form. |
+| `screensaver` | `auto`, boolean, page list, object | `auto` | 0.8.5 | A big clock after 2 minutes without a touch: `auto` = touch tablets only, `true` = every screen, `false` = never, or the keys below. Or a page to open instead of the clock (`widgets`, or `page:` below), or pages to show in turn (`[widgets, cameras, energy]`, or `cycle:` below). See [Screensaver and cycling pages](#screensaver-and-cycling-pages). |
+| `screensaver.page` | page | — | 0.10.0 | Open this page after the idle time instead of showing the clock (on touch tablets; see `screens`): no overlay, its tiles and pills work at once. Not while a sheet, Home Assistant's dialog or a full-screen camera or video is open, or in edit mode (the wait starts again); already there: nothing. `screensaver: widgets` is the short form. |
+| `screensaver.cycle` | page list | — | 1.0.3 | After the idle time, these pages in turn, `every` seconds each, then from the first again (on touch tablets; see `screens`). Pages this screen doesn't have (another login's, or hidden while guests are here) are skipped; it can open the page bar's pages and pop-up pages. A touch, a key or the mouse stops it on the page it's on, and so does anything else changing the page; the idle wait starts again. It holds while a sheet, Home Assistant's dialog or a full-screen camera or video is open or the screen is off; at night (`night`) it opens the first page and stays there. Used instead of `page`. `screensaver: [widgets, cameras]` is the short form. |
+| `screensaver.every` | number | `30` | 1.0.3 | With `cycle`: seconds on each page (at least 10). |
 | `screensaver.idle` | number | `120` | 0.8.5 | Seconds without a touch (at least 10). |
+| `screensaver.screens` | string list | touch tablets (the clock with `true`: every screen) | 1.0.3 | Only these logins (a person entity or a login's name, as in `guest.screens`), on any kind of screen: a TV or a computer too. |
 | `screensaver.color` | string | `'#4D7DB8'` | 0.8.5 | The clock's colour: `#hex`, a name, `rgb()` / `hsl()` or `var(--…)`. |
-| `screensaver.pages` | page list | every page but Cameras | 0.8.5 | Only on these pages. |
+| `screensaver.pages` | page list | every page but Cameras (Cameras too when it's one of the pages it opens) | 0.8.5 | Only on these pages: where the wait may start (a cycle goes on through its own pages). |
 | `screensaver.enabled` | boolean | `true` | 0.8.5 | `false` = off. |
 | `night` | entity, `auto`, object, `false` | `false` | 0.9.0 | The night face (see [Night](#night)): an entity (night while it's on), `auto` (the sun is down and it's 9 pm or later, until morning), or `{ from, to }` every day. |
 | `night.from` | time | — | 0.9.0 | Night from (`'21:30'`). |
