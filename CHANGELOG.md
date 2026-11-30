@@ -1,12 +1,12 @@
 # Changelog
 
-## 1.0.3 — 2026-11-25
+## 1.0.3 — 2026-11-29
 
 - **One resource address everywhere, the one the Marketplace uses:** `/local/community/homeview/homeview.js?v=<version>`.
   The Marketplace adds it and changes `?v=` on every update; with `resource_mode: yaml` it shows the exact line to
   add (the README now says the same, and to change `?v=` after an update), and a manual install uses the same
   folder and address. This corrects 1.0.1's advice to use `/hacsfiles/…`: that's the path HACS used, and Home
-  Assistant 2026.11 asks you to move YAML resources off it. No change in how HomeView works.
+  Assistant 2026.11 asks you to move YAML resources off it. (A docs change: nothing to do if the Marketplace manages your resources.)
 - **Weather: the same numbers on Home and on Widgets.** Under the condition both now show today's high and
   low (`H:64° L:53°`), how it feels when that's 2 °F (1 °C) or more off the temperature (`Feels 59°`, from the
   weather entity's `apparent_temperature`), the humidity, and the chance of rain from 20 % with a rain icon.
