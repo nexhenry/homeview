@@ -313,24 +313,46 @@ A **tile** is one of:
 |---|---|
 | An entity | `light.kitchen` or `{ entity: light.kitchen, name: Island, icon: mdi:x, size: 2x1, tap: more-info }` |
 | A room | `{ type: room, area: kitchen }` |
-| A HomeView widget | `{ type: clock }` · `weather` · `forecast` · `date` · `next_event` · `agenda` (`calendars`, `days`) · `camera` (`entity`) · `person` (`entity`) · `chart` (`entity`) · `air` · `energy_now` / `energy_flow` (live power from your Energy settings) · `button` / `fader` ([control pages](../custom_pages/README.md#sections-and-tiles-for-control-pages)) |
+| A HomeView widget | `{ type: clock }` · `weather` · `forecast` · `date` · `next_event` · `agenda` (`calendars`, `days`) · `camera` (`entity`) · `person` (`entity`) · `chart` (`entity`) · `air` · `energy_now` / `energy_flow` (live power from your Energy settings) · `slideshow` (your own photo tile) · `weather_animation` (just the sky, no words or numbers) · `button` / `fader` ([control pages](../custom_pages/README.md#sections-and-tiles-for-control-pages)) |
 | **Any Home Assistant card** | `{ card: { type: thermostat, entity: climate.hallway }, size: 2x2 }` — anything you'd put in a normal dashboard, including HACS cards |
 
 A tile type HomeView doesn't know, or a room tile for an area that doesn't exist, is left out, and
 admins get a note saying which. A tile that can't be drawn (odd data) shows a small "Tile error"
 placeholder; the rest of the page carries on.
 
-`size` is `WxH` in grid cells (`1x1`, `2x1`, `2x2`, `4x2` …), or `full` / `half` the page's width
-with a height (`full x 3`); it shrinks on narrow screens. `phone_size: 2x5` sets the size on phones
-(2 columns, rows of 64 px) for a card that would otherwise be too tall or too short there.
-`tap: more-info` makes a tap open the details instead of toggling.
+`size` is `WxH` in grid cells (`1x1`, `2x1`, `2x2`, `4x2` …) — fractions to the quarter cell
+too (`2x2.5`, `1.5x1`, `[2, 1.5]`), so a tile can sit between whole rows — or `full` / `half`
+the page's width with a height (`full x 3`); it shrinks on narrow screens. `phone_size: 2x5`
+sets the size on phones (2 columns, rows of 64 px) for a card that would otherwise be too tall
+or too short there. `tap: more-info` makes a tap open the details instead of toggling.
+`bare: true` takes a tile's chrome away (date, clock, forecast and agenda get the Widgets
+board's look and its orange accent; `accent:` on the tile or the page names another), `pane: true`
+puts any tile on the board's clear-glass pane (the shade a bare forecast/agenda sits on, so a
+card or weather tile beside one matches), and on a
+weather tile `big: true` / `big: false` forces the big or the small layout instead of letting
+the height decide (the big one scales into a 1.25-high tile: `{ type: weather, size: 2x1.25,
+big: true }`), and `date_time: false` takes the big layout's time and date row away.
+
+**Shaping a whole page.** A custom page (or a built-in page under `pages_config.<page>`) can
+carry Home's control chips (`chips: true`, or your own list), drop its date / title block
+(`header: false` / `none`, or keep half of it: `header: title` / `header: date`), and sit
+over an aura background: the slideshow's photo blurred behind the
+page (`background: { photo_aura: true }`, or a fixed `image:`), or the weather animation's sky
+(`background: { weather_aura: true }`; with `blur: 12` — pixels, `0` sharp — it is the
+animation itself behind the page, blurred that much, instead of the sampled wash). Or a
+custom page can be one Lovelace card and nothing else — `card: { type: …, … }` fills the page edge to edge, no header, background or border,
+with the page bar, pills, chips and swipe floating over it. Ready-made:
+[`my-widgets.yaml`](../custom_pages/my-widgets.yaml) (your own Widgets page) and
+[`weather-card.yaml`](../custom_pages/weather-card.yaml) (one card, the whole page).
 
 Custom pages come after HomeView's pages unless you list their `path` in `pages:`.
 
 **Page files you can keep and share.** The [`custom_pages/`](../custom_pages/) folder has a starter
-([`sample.yaml`](../custom_pages/sample.yaml)) and four ready-made pages: *Media*, *Energy History*,
-*Pond* and *Admin*. Each opens by a hold: the TV tile, the Energy pill, a Pond pill, the Home
-title. Each has a `vars:` block at the top, so a shared page works after you change only that.
+([`sample.yaml`](../custom_pages/sample.yaml)) and ready-made pages: *Media*, *Energy History*,
+*Pond*, *Admin* and *Days off*, which open by a hold or a tap (the TV tile, the Energy pill, a
+Pond pill, the Home title), plus *Widgets (your own)* and *Weather (one card)* to put in
+`pages:`. The house-specific ones have a `vars:` block at the top, so a shared page works after
+you change only that.
 They live in `/config/homeview/custom_pages/`, one file per page, loaded with
 `!include_dir_list`. Edit mode → **Reload pages** picks up a new or edited file with no restart.
 The guide, [`custom_pages/README.md`](../custom_pages/README.md), covers writing a page and setting
@@ -438,6 +460,33 @@ key](../custom_pages/README.md#every-key).
 | `pages_config.<page>.title` | string | — | 0.1.0 | The page's title and its name in the page bar (✎ in edit mode). |
 | `pages_config.<page>.icon` | icon | — | 0.1.0 | The page's icon in the page bar. |
 | `pages_config.<page>.color` | color | — | 0.1.0 | The page's tint: a colour name (red, orange, amber, yellow, lime, green, teal, cyan, blue, indigo, purple, pink, brown, grey …) or a hue 0–360. |
+| `pages_config.<page>.accent` | string, number, boolean | — | next | The page's accent colour instead of its tint's: `orange` (the Widgets board's orange), a colour name or hue 0–360, or a CSS colour. Without it, `bare:` tiles still get the board's orange. |
+| `pages_config.<page>.background` | boolean, object | — | next | An aura background for the page: `true` or `{ photo_aura: true, … }` for the slideshow photo, `{ weather_aura: true }` for the weather sky (the keys below). |
+| `pages_config.<page>.background.photo_aura` | boolean | `false` | next | The Widgets photo aura behind the whole page: the slideshow's current photo, blurred, under a veil. Glass style only; off at night, in classic, with `glass.photo_aura: false` and with reduced transparency. |
+| `pages_config.<page>.background.slideshow` | string | — | next | Its own photo folder (`media-source://…` or `samples`); without it, the Widgets slideshow's folder. `false` = no background. Guests always get `guest.slideshow` or the sample photos. |
+| `pages_config.<page>.background.slideshow_interval` | number | — | next | Change photo every this many seconds; without it, the Widgets interval. |
+| `pages_config.<page>.background.image` | string | — | next | A fixed picture instead of a slideshow, e.g. `/local/wallpaper.jpg` (guests still get the guest slideshow). |
+| `pages_config.<page>.background.veil` | number | — | next | How strong the veil over the photo is, 0 to 1; without it, the Widgets board's veil. |
+| `pages_config.<page>.background.weather_aura` | boolean | `false` | next | The weather animation's sky, blurred under a veil, behind the whole page instead of a photo. Glass style only; off at night, in classic, with `glass.photo_aura: false` and with reduced transparency. Guests get it too (weather is not private). |
+| `pages_config.<page>.background.entity` | entity | — | next | With `weather_aura:`: the weather entity; without it, the dashboard's weather entity, else the first one Home Assistant has. |
+| `pages_config.<page>.background.animation` | boolean | `true` | next | With `weather_aura:`: `false` = a still sky (it still follows the condition and the sun). |
+| `pages_config.<page>.background.blur` | number | — | next | With `weather_aura:`: the animation itself behind the page, blurred this many pixels, 0 to 60 (`0` = sharp, `12` is a good start); without it, the sky is sampled into the soft aura wash. It pauses off screen and is still with reduced motion or `animation: false`. |
+| `pages_config.<page>.chips` | list, boolean | — | next | Control chips under the title, as on Home: a list like `home.chips` (an entity, an object with the keys below, or a page shortcut `{ icon, label, tap: <page> }` with no entity; `'\|'` starts a new group), `true` for Home's chips, `false` or nothing for none. |
+| `pages_config.<page>.chips[].entity` | entity | — | next | The entity. Leave it out for a shortcut chip that only opens a page (`tap: <page>`, with `icon:` / `label:`). |
+| `pages_config.<page>.chips[].name` | string | — | next | Its name (in the confirm sheet). |
+| `pages_config.<page>.chips[].icon` | icon | — | next | Its icon (a shortcut chip's, or an entity chip's in both states unless `icon_on` / `icon_off` say otherwise). |
+| `pages_config.<page>.chips[].icon_on` | icon | — | next | The icon while on. |
+| `pages_config.<page>.chips[].icon_off` | icon | — | next | The icon while off. |
+| `pages_config.<page>.chips[].color` | color | — | next | A switch's colour while on: `security` (green), `light` (orange), `climate` (blue) or a CSS colour. A shortcut chip's colour, lit. |
+| `pages_config.<page>.chips[].confirm` | boolean, string, { text, only, action } | — | next | Ask first (locks, garage doors and the water valve always do): `true`, `turn_on` / `turn_off`, your question, or `{ text, only, action }` (see `customize.<entity>.confirm`). |
+| `pages_config.<page>.chips[].off_warn` | boolean | — | next | Amber while off (something that should stay on). |
+| `pages_config.<page>.chips[].ok` | string, string list | — | next | States that turn it green — for an entity that is never "on", such as a sensor (`ok: [Off-Peak]`). Icon only, no word. |
+| `pages_config.<page>.chips[].alert` | string, string list | — | next | States that turn it filled red, as on a pill (`alert: [Peak]`). Icon only, no word. |
+| `pages_config.<page>.chips[].tap` | string | — | next | What a tap does: `more-info` (the details instead of switching), `toggle`, `none`, or a page path to open (`tap: heating`; a leading `/` is another dashboard) — as on a tile or a pill. A hold still opens the details unless `hold:` says otherwise. |
+| `pages_config.<page>.chips[].hold` | string | — | next | What a hold does: `more-info` (the default), `toggle` (switch it on a hold), `none`, or a page path to open (`hold: heating` — a tap still switches it). |
+| `pages_config.<page>.chips[].label` | string | — | next | A short word beside the icon on tablets and in a browser ("Auto lights"), so a mode switch says what it is; phones show the icon only. The chip's own word (Open, Offline …) takes its place while there is one. |
+| `pages_config.<page>.header` | boolean, `true`, `false`, `title`, `date`, `none` | `true` | next | How much of the date / title block at the top shows: `true` (or nothing) = the date line and the title row; `title` = the title row only; `date` = the date line only; `false` / `none` = neither (build your own Widgets page from `bare:` tiles). The page bar, pills, chips and people stay in every mode, and edit mode shows the full block again. |
+| `pages_config.<page>.card` | object | — | next | Your own page only: one Lovelace card filling the whole page, edge to edge — no header (unless `header: true` / `title` / `date` brings that much of it back, over the card), no sections, no background or wallpaper; the page bar, pills, chips, dots and swipe float over it. The card's own settings, with its `type:`. |
 | `pages_config.<page>.sections` | list of sections | — | 0.2.0 | Your own sections on this page (see [Your own tiles, cards and pages](#your-own-tiles-cards-and-pages)). |
 | `pages_config.<page>.hold` | page | — | 0.8.8 | Hold the page's title to open this page (a path), e.g. `admin`. |
 | `pages_config.<page>.popup` | boolean | `false` | 0.8.9 | A built-in page as a pop-up: not in the page bar or the swipe order, opened from its pill (Energy); ✕ goes back. |
@@ -475,7 +524,7 @@ key](../custom_pages/README.md#every-key).
 | `customize.<entity>.icon_off` | icon | — | 0.8.10 | The icon while it's off. |
 | `customize.<entity>.color_on` | color | — | 0.8.10 | The icon's colour while on: `green`, `amber`, `red`, `orange`, `blue` (the [colour code](#colours)) or a CSS colour (`#hex`, a name, `rgb()` / `hsl()`, `var(--…)`). |
 | `customize.<entity>.color_off` | color | — | 0.8.10 | The icon's colour while off. |
-| `customize.<entity>.size` | size | — | 0.2.0 | `WxH` in grid cells: `1x1`, `2x1`, `2x2` … (⤢ in edit mode). |
+| `customize.<entity>.size` | size | — | 0.2.0 | `WxH` in grid cells: `1x1`, `2x1`, `2x2`, `2x2.5` … — fractions to the quarter cell (⤢ in edit mode). |
 | `customize.<entity>.tap` | string | — | 0.2.0 | `more-info`, `toggle`, `none`, or a page path to open. |
 | `customize.<entity>.hold` | string | — | 0.8.8 | `more-info`, `toggle` (switch it on a hold), `none`, or a page path to open (the TV tile → a Media page). `tap: more-info` + `hold: toggle`: a stray tap can't switch it. |
 | `customize.<entity>.hidden` | boolean | `false` | 0.2.0 | Hide it everywhere (👁 in edit mode). |
@@ -525,15 +574,19 @@ key](../custom_pages/README.md#every-key).
 | `home.max_favorites` | number | `2` | 0.6.0 | How many favourites HomeView picks by itself. |
 | `home.light_rooms` | area list | the two main rooms with lights | 0.4.0 | Rooms with a Lights tile on Home (tap = all on / off, hold = the room). |
 | `home.max_light_rooms` | number | `2` | 0.4.0 | How many Lights tiles HomeView picks by itself. |
-| `home.chips` | list, `false` | the alarm, garage doors and gates, locks and a water shut-off valve | 0.6.0 | Round control chips under the title: an entity, or an object with the keys below; `'\|'` between two starts a new group (a gap before the next chip); `false` = none. Drag them in edit mode to reorder. |
-| `home.chips[].entity` | entity | — | 0.6.0 | The entity. |
+| `home.chips` | list, `false` | the alarm, garage doors and gates, locks and a water shut-off valve | 0.6.0 | Round control chips under the title: an entity, an object with the keys below, or a page shortcut `{ icon, label, tap: <page> }` with no entity; `'\|'` between two starts a new group (a gap before the next chip); `false` = none. Drag them in edit mode to reorder. |
+| `home.chips[].entity` | entity | — | 0.6.0 | The entity. Leave it out for a shortcut chip that only opens a page (`tap: <page>`, with `icon:` / `label:`). |
 | `home.chips[].name` | string | — | 0.6.0 | Its name (in the confirm sheet). |
+| `home.chips[].icon` | icon | — | next | Its icon (a shortcut chip's, or an entity chip's in both states unless `icon_on` / `icon_off` say otherwise). |
 | `home.chips[].icon_on` | icon | — | 0.6.0 | The icon while on. |
 | `home.chips[].icon_off` | icon | — | 0.6.0 | The icon while off. |
-| `home.chips[].color` | color | `security` | 0.8.8 | A switch's colour while on: `security` (green), `light` (orange), `climate` (blue) or a CSS colour. |
+| `home.chips[].color` | color | `security` | 0.8.8 | A switch's colour while on: `security` (green), `light` (orange), `climate` (blue) or a CSS colour. A shortcut chip's colour, lit. |
 | `home.chips[].confirm` | boolean, string, { text, only, action } | — | 0.6.0 | Ask first (locks, garage doors and the water valve always do): `true`, `turn_on` / `turn_off`, your question, or `{ text, only, action }` (see `customize.<entity>.confirm`). |
 | `home.chips[].off_warn` | boolean | — | 0.6.0 | Amber while off (something that should stay on). |
-| `home.chips[].tap` | `more-info` | — | 0.6.0 | `more-info`: open the details instead of switching. |
+| `home.chips[].ok` | string, string list | — | next | States that turn it green — for an entity that is never "on", such as a sensor (`ok: [Off-Peak]`). Icon only, no word. |
+| `home.chips[].alert` | string, string list | — | next | States that turn it filled red, as on a pill (`alert: [Peak]`). Icon only, no word. |
+| `home.chips[].tap` | string | — | 0.6.0 | What a tap does: `more-info` (the details instead of switching), `toggle`, `none`, or a page path to open (`tap: heating`; a leading `/` is another dashboard) — as on a tile or a pill. A hold still opens the details unless `hold:` says otherwise. |
+| `home.chips[].hold` | string | — | next | What a hold does: `more-info` (the default), `toggle` (switch it on a hold), `none`, or a page path to open (`hold: heating` — a tap still switches it). |
 | `home.chips[].label` | string | — | 0.9.0 | A short word beside the icon on tablets and in a browser ("Auto lights"), so a mode switch says what it is; phones show the icon only. The chip's own word (Open, Offline …) takes its place while there is one. |
 | `home.camera` | entity, `false` | the first camera | 0.4.0 | The camera on Home; `false` = none. |
 | `home.air` | boolean | `true` | 0.4.0 | The air-quality tile, when there's an AQI, PM2.5, CO₂ or VOC sensor. |
@@ -795,7 +848,9 @@ One colour code on every page — chips, status pills, tiles and their sheets:
 
 A chip for a switch (auto-lights, a security automation) is grey while off and coloured while on.
 It's green by default, or `color: light` / `climate` / a CSS colour. `off_warn: true` makes it
-amber while it's off. `label: Auto lights` puts a word beside its icon on tablets, so a mode switch
+amber while it's off. A chip for an entity that is never "on" — a sensor — colours by state
+instead: `ok: [Off-Peak]` turns it green in those states, `alert: [Peak]` filled red, as on a
+pill (icon only, no word). `label: Auto lights` puts a word beside its icon on tablets, so a mode switch
 says what it is; a `'|'` in `home.chips` starts a new group (security, then modes).
 
 **Your own colours** (`color`, `color_on` / `color_off`, a chip's `color`, the screensaver's `color`): the
@@ -817,7 +872,12 @@ two can't be confused, and anything offline carries a small amber "!" badge as w
 **Control chips** (Home): icon only until something needs attention — garage open, door
 unlocked, water shut off, alarm triggered turn red with a word; arming, opening and closing
 pulse; `off_warn` makes a chip amber while it's off. Tap acts (with `confirm`, asks first; the
-alarm opens its panel), hold opens the details.
+alarm opens its panel), hold opens the details; `ok:` / `alert:` name the states that colour
+it green / filled red (a tariff sensor, green off-peak and red at peak). Either press can open a page instead, as on a
+tile or a pill: `tap: heating` (a page path; a leading `/` is another dashboard) or
+`hold: heating` (a tap still switches it) — `tap: more-info`, `toggle` and `none` say the
+other things a press can do. A chip needs no entity at all to be a shortcut:
+`{ icon: mdi:radiator, label: Heating, tap: heating }` (`color:` lights it).
 
 | Tile | Tap | Hold |
 |---|---|---|
